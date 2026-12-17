@@ -1,0 +1,25 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version code
+        run: sed -i "s/^version_code = .*/version_code = ${{ github.run_number }}/; s/^version_name = .*/version_name = \"0.1.${{ github.run_number }}\"/" Cargo.toml
+      - name: Build
+        run: docker run --rm -v "$PWD":/root/src -w /root/src notfl3/cargo-apk cargo quad-apk build --release
+      - name: Sign with permanent key
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          APK=$(find target/android-artifacts/release -name '*.apk' | head -1)
+          $BT/zipalign -f -p 4 "$APK" aligned.apk
+          $BT/apksigner sign --ks release.keystore --ks-type PKCS12 --ks-key-alias br \
+            --ks-pass pass:blackrussia --key-pass pass:blackrussia --out BlackRussia.apk aligned.apk
+          $BT/apksigner verify BlackRussia.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BlackRussia
+          path: BlackRussia.apk
