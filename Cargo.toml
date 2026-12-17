@@ -8,8 +8,8 @@ name = "black_russia"
 path = "main.rs"
 
 [dependencies]
-macroquad = "0.4"
-# 0.9.4+ может требовать новый Rust, которого нет в сборочном образе
+macroquad = "=0.4.13"
+# Версии закреплены: в сборочном образе старый Rust
 fontdue = "=0.9.3"
 
 [profile.release]
