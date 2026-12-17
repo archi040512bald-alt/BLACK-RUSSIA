@@ -14,10 +14,10 @@ jobs:
       - name: Sign with permanent key
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          APK=$(find target/android-artifacts/release -name '*.apk' | head -1)
+          cp target/android-artifacts/release/apk/*.apk raw.apk
+          APK=raw.apk
           # Android 11+ требует несжатый resources.arsc
           if unzip -l "$APK" | grep -q resources.arsc; then
-            sudo chmod 666 "$APK"
             unzip -o "$APK" resources.arsc
             zip -d "$APK" resources.arsc
             zip -0 "$APK" resources.arsc
