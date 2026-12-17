@@ -21,6 +21,7 @@ strip = true
 
 [package.metadata.android]
 package_name = "ru.freeride.blackrussia"
+target_sdk_version = 29
 label = "Black Russia"
 version_code = 1
 version_name = "0.1"
