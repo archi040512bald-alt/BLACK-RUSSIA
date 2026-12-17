@@ -15,10 +15,20 @@ jobs:
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           APK=$(find target/android-artifacts/release -name '*.apk' | head -1)
+          # Android 11+ требует несжатый resources.arsc
+          if unzip -l "$APK" | grep -q resources.arsc; then
+            sudo chmod 666 "$APK"
+            unzip -o "$APK" resources.arsc
+            zip -d "$APK" resources.arsc
+            zip -0 "$APK" resources.arsc
+          fi
           $BT/zipalign -f -p 4 "$APK" aligned.apk
           $BT/apksigner sign --ks release.keystore --ks-type PKCS12 --ks-key-alias br \
             --ks-pass pass:blackrussia --key-pass pass:blackrussia --out BlackRussia.apk aligned.apk
-          $BT/apksigner verify BlackRussia.apk
+          $BT/apksigner verify --verbose BlackRussia.apk
+          $BT/aapt dump badging BlackRussia.apk
+          $BT/aapt dump xmltree BlackRussia.apk AndroidManifest.xml
+          ls -l BlackRussia.apk
       - uses: actions/upload-artifact@v4
         with:
           name: BlackRussia
