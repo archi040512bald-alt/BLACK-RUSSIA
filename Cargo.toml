@@ -13,7 +13,7 @@ macroquad = "=0.4.13"
 fontdue = "=0.9.3"
 
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
@@ -24,7 +24,7 @@ package_name = "ru.freeride.blackrussia"
 label = "Black Russia"
 version_code = 1
 version_name = "0.1"
-build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
+build_targets = ["aarch64-linux-android"]
 fullscreen = true
 
 [package.metadata.android.activity_attributes]
