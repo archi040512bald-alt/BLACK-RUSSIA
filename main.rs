@@ -1,7 +1,8 @@
+mod world;
 use macroquad::prelude::*;
 
 #[derive(PartialEq)]
-enum Screen { Menu, Settings, Loading, Soon }
+enum Screen { Menu, Settings, Loading, Game }
 
 fn conf() -> Conf {
     Conf { window_title: "Black Russia".into(), fullscreen: true, ..Default::default() }
@@ -20,7 +21,7 @@ async fn main() {
     bg.set_filter(FilterMode::Linear);
     let load = Texture2D::from_file_with_format(include_bytes!("load.png"), None);
     load.set_filter(FilterMode::Linear);
-    let mut load_start = 0.0;
+    let mut game = world::World::new();
     let font = load_ttf_font_from_bytes(include_bytes!("font.ttf")).unwrap();
     // Кнопки в координатах рисунка (1672x941)
     let buttons = [
@@ -43,7 +44,7 @@ async fn main() {
         let (ox, oy) = ((sw - iw * s) / 2.0, (sh - ih * s) / 2.0);
         let map = |r: Rect| Rect::new(ox + r.x * s, oy + r.y * s, r.w * s, r.h * s);
 
-        if rain {
+        if rain && screen != Screen::Game && screen != Screen::Loading {
             let t = get_time() as f32;
             for i in 0..220 {
                 let x = (i as f32 * 137.3) % sw;
@@ -64,7 +65,7 @@ async fn main() {
                 }
                 if click {
                     match i {
-                        0 => { screen = Screen::Loading; load_start = get_time(); }
+                        0 => { screen = Screen::Loading; }
                         1 => screen = Screen::Settings,
                         _ => std::process::exit(0),
                     }
@@ -72,8 +73,8 @@ async fn main() {
             }
             label("v0.1", &font, sw - 62.0 * s, sh - 31.0 * s, 28.0 * s);
         } else if screen == Screen::Loading {
-            // 0..1 за 5 секунд
-            let p = ((get_time() - load_start) / 5.0).min(1.0) as f32;
+            // настоящая загрузка: строим чанки вокруг машины
+            let p = game.load(1);
             let c = sx.max(sy);
             draw_texture_ex(&load, (sw - iw * c) / 2.0, (sh - ih * c) / 2.0, WHITE,
                 DrawTextureParams { dest_size: Some(vec2(iw * c, ih * c)), ..Default::default() });
@@ -83,7 +84,9 @@ async fn main() {
             draw_rectangle(x, y, w * p, h, Color::from_rgba(68, 85, 180, 255));
             draw_rectangle_lines(x, y, w, h, 8.0 * s, BLACK);
             label(&format!("{}%", (p * 100.0) as u32), &font, sw / 2.0, y + h / 2.0, h * 0.75);
-            if p >= 1.0 { screen = Screen::Soon; }
+            if p >= 1.0 { screen = Screen::Game; }
+        } else if screen == Screen::Game {
+            if game.frame(&font) { screen = Screen::Menu; }
         } else {
             draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.7));
             let blue = Color::from_rgba(68, 85, 148, 255);
@@ -94,16 +97,14 @@ async fn main() {
                 label(text, &font, r.x + r.w / 2.0, r.y + r.h / 2.0, 44.0 * s);
                 click && r.contains(mouse)
             };
-            if screen == Screen::Settings {
+            {
                 label("Настройки", &font, sw / 2.0, oy + 220.0 * s, 70.0 * s);
                 if button(if rain { "Дождь: вкл" } else { "Дождь: выкл" }, 330.0) { rain = !rain; }
                 if button(if fps { "FPS: вкл" } else { "FPS: выкл" }, 450.0) { fps = !fps; }
-            } else {
-                label("Свободная игра скоро появится", &font, sw / 2.0, oy + 340.0 * s, 56.0 * s);
             }
             if button("Назад", 620.0) { screen = Screen::Menu; }
         }
-        if fps {
+        if fps && screen != Screen::Game {
             label(&format!("FPS {}", get_fps()), &font, ox + 100.0 * s, oy + 40.0 * s, 32.0 * s);
         }
         next_frame().await
