@@ -98,6 +98,33 @@ impl Builder {
         if top > 0.0 { self.quad([p(-1.0, true, -1.0), p(1.0, true, -1.0), p(1.0, true, 1.0), p(-1.0, true, 1.0)], rgb(c, 1.1)); }
     }
 }
+// центр клетки 24 м -> размер здания, если оно там стоит
+fn building(x: f32, z: f32, h: u32) -> Option<Vec2> {
+    if x.abs() > HALF || z.abs() > HALF || water(x, z) || (x.abs() < 130.0 && z.abs() < 130.0)
+        || [(0.0, 0.0), (14.0, 0.0), (-14.0, 0.0), (0.0, 14.0), (0.0, -14.0)].iter().any(|d| highway(x + d.0, z + d.1).is_some()) {
+        return None;
+    }
+    if city(x, z).is_some() {
+        let ok = |v: f32| (v - 36.0).abs() < 1.0 || (v - 60.0).abs() < 1.0;
+        (ok(x.rem_euclid(96.0)) && ok(z.rem_euclid(96.0))).then(|| vec2(20.0, 18.0))
+    } else {
+        (village(x, z) && h % 3 == 0 && ground(x, z) != 0x8B6B45).then(|| vec2(10.0, 9.0))
+    }
+}
+fn map_image() -> Texture2D {
+    const N: u16 = 2048;
+    let mut img = Image::gen_image_color(N, N, BLACK);
+    let m = 2.0 * HALF / N as f32;
+    for y in 0..N as u32 {
+        for x in 0..N as u32 {
+            img.set_pixel(x, y, rgb(ground((x as f32 + 0.5) * m - HALF, (y as f32 + 0.5) * m - HALF), 1.0));
+        }
+    }
+    let t = Texture2D::from_image(&img);
+    t.set_filter(FilterMode::Linear);
+    t
+}
+
 struct Chunk { meshes: Vec<Mesh>, walls: Vec<Rect> }
 
 fn build(cx: i32, cz: i32) -> Chunk {
@@ -131,14 +158,11 @@ fn build(cx: i32, cz: i32) -> Chunk {
         for gz in 0..8 {
             let (x, z) = (ox + gx as f32 * 24.0 + 12.0, oz + gz as f32 * 24.0 + 12.0);
             let h = hash(cx * 8 + gx, cz * 8 + gz);
-            if x.abs() > HALF || z.abs() > HALF || water(x, z) || highway(x, z).is_some()
-                || highway(x + 14.0, z).is_some() || highway(x - 14.0, z).is_some()
-                || highway(x, z + 14.0).is_some() || highway(x, z - 14.0).is_some()
-                || (x.abs() < 130.0 && z.abs() < 130.0) { continue; }
+            if x.abs() > HALF || z.abs() > HALF || water(x, z) || (x.abs() < 130.0 && z.abs() < 130.0)
+                || [(0.0, 0.0), (14.0, 0.0), (-14.0, 0.0), (0.0, 14.0), (0.0, -14.0)].iter().any(|d| highway(x + d.0, z + d.1).is_some()) { continue; }
             if let Some(n) = city(x, z) {
-                let (a, c) = (x.rem_euclid(96.0), z.rem_euclid(96.0));
-                if (a - 36.0).abs() < 1.0 || (a - 60.0).abs() < 1.0 {
-                    if (c - 36.0).abs() < 1.0 || (c - 60.0).abs() < 1.0 {
+                if building(x, z, h).is_some() {
+                    {
                         let height = if n == 0 && h % 9 == 0 { 40.0 } else { 15.0 };
                         let col = [0xC9B59A, 0xB8B8B8, 0xA85C48, 0xD8CFAE, 0x8FA0B0][(h % 5) as usize];
                         b.boxy(x, 0.0, z, 20.0, height, 18.0, col, 1.0);
@@ -148,7 +172,7 @@ fn build(cx: i32, cz: i32) -> Chunk {
                     }
                 }
             } else if village(x, z) {
-                if h % 3 == 0 && ground(x, z) != 0x8B6B45 {
+                if building(x, z, h).is_some() {
                     b.boxy(x, 0.0, z, 9.0, 4.0, 8.0, 0x8A5A32, 1.0);
                     b.boxy(x, 4.0, z, 10.0, 3.0, 9.0, 0x5B2F2A, 0.0);
                     walls.push(Rect::new(x - 5.5, z - 5.0, 11.0, 10.0));
@@ -183,9 +207,11 @@ fn build(cx: i32, cz: i32) -> Chunk {
     Chunk { meshes: b.done, walls }
 }
 
-pub struct World { chunks: HashMap<(i32, i32), Chunk>, pos: Vec2, angle: f32, speed: f32 }
+pub struct World { chunks: HashMap<(i32, i32), Chunk>, pos: Vec2, angle: f32, speed: f32,
+    tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)> }
 impl World {
-    pub fn new() -> Self { World { chunks: HashMap::new(), pos: vec2(6.0, 160.0), angle: std::f32::consts::PI, speed: 0.0 } }
+    pub fn new() -> Self { World { chunks: HashMap::new(), pos: vec2(6.0, 160.0), angle: std::f32::consts::PI, speed: 0.0,
+        tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new() } }
     // строит до n чанков вокруг машины, возвращает долю готовых
     pub fn load(&mut self, n: usize) -> f32 {
         let (px, pz) = ((self.pos.x / CH as f32).floor() as i32, (self.pos.y / CH as f32).floor() as i32);
@@ -207,6 +233,8 @@ impl World {
     pub fn frame(&mut self, font: &Font) -> bool {
         self.load(1);
         let (sw, sh) = (screen_width(), screen_height());
+        if self.tex.is_none() { self.tex = Some(map_image()); }
+        if self.open { self.full_map(font); return false; }
         let u = sh * 0.2;
         let pads = [Rect::new(u * 0.3, sh - u * 1.3, u, u), Rect::new(u * 1.5, sh - u * 1.3, u, u),
             Rect::new(sw - u * 1.3, sh - u * 1.3, u, u), Rect::new(sw - u * 2.5, sh - u * 1.3, u, u)];
@@ -273,18 +301,93 @@ impl World {
         let n = u * 1.4;
         let map = |x: f32, z: f32| vec2(sw - n - 20.0 + (x + HALF) / (2.0 * HALF) * n, 20.0 + (z + HALF) / (2.0 * HALF) * n);
         let o = map(-HALF, -HALF);
-        draw_rectangle(o.x, o.y, n, n, Color::new(0.1, 0.25, 0.1, 0.8));
-        for c in CITIES {
-            let p = map(c.0 - c.2, c.1 - c.2);
-            draw_rectangle(p.x, p.y, c.2 / HALF * n, c.2 / HALF * n, GRAY);
+        if let Some(t) = &self.tex {
+            draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(vec2(n, n)), ..Default::default() });
         }
-        for v in VILLAGES { let p = map(v.0, v.1); draw_circle(p.x, p.y, n * 0.015, BROWN); }
         let p = map(self.pos.x, self.pos.y);
         draw_circle(p.x, p.y, n * 0.03, RED);
         text(&format!("{} км/ч   FPS {}", (self.speed.abs() * 3.6) as i32, get_fps()), u * 1.6, u * 0.4);
         let exit = Rect::new(20.0, 20.0, u * 1.2, u * 0.5);
         draw_rectangle(exit.x, exit.y, exit.w, exit.h, Color::new(0.0, 0.0, 0.0, 0.5));
         text("Меню", exit.x + u * 0.25, exit.y + u * 0.33);
-        is_mouse_button_released(MouseButton::Left) && exit.contains(mouse_position().into())
+        let click = is_mouse_button_released(MouseButton::Left);
+        if click && Rect::new(o.x, o.y, n, n).contains(mouse_position().into()) {
+            self.open = true;
+            self.speed = 0.0;
+            self.center = self.pos;
+            self.zoom = sh / 2500.0;
+            self.fingers.clear();
+        }
+        click && exit.contains(mouse_position().into())
+    }
+
+    fn full_map(&mut self, font: &Font) {
+        let (sw, sh) = (screen_width(), screen_height());
+        let half = vec2(sw, sh) * 0.5;
+        // один палец двигает, два пальца зумят
+        let now: Vec<(u64, Vec2)> = touches().iter()
+            .filter(|t| !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled))
+            .map(|t| (t.id, t.position)).take(2).collect();
+        if !now.is_empty() && now.len() == self.fingers.len() && now.iter().zip(&self.fingers).all(|(a, b)| a.0 == b.0) {
+            let mid = |f: &[(u64, Vec2)]| f.iter().map(|p| p.1).fold(Vec2::ZERO, |a, b| a + b) / f.len() as f32;
+            let held = self.center + (mid(&self.fingers) - half) / self.zoom;
+            if now.len() == 2 {
+                let k = now[0].1.distance(now[1].1) / self.fingers[0].1.distance(self.fingers[1].1).max(1.0);
+                self.zoom = (self.zoom * k).max(sh / (2.2 * HALF)).min(sh / 250.0);
+            }
+            self.center = held - (mid(&now) - half) / self.zoom;
+            self.center = self.center.clamp(vec2(-HALF, -HALF), vec2(HALF, HALF));
+        }
+        self.fingers = now;
+
+        let (z, c) = (self.zoom, self.center);
+        let at = |x: f32, y: f32| half + (vec2(x, y) - c) * z;
+        clear_background(Color::new(0.08, 0.1, 0.12, 1.0));
+        let o = at(-HALF, -HALF);
+        if let Some(t) = &self.tex {
+            draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(Vec2::splat(2.0 * HALF * z)), ..Default::default() });
+        }
+        // здания в видимой части (при сильном отдалении города просто заштрихованы)
+        if z > 0.25 {
+            let (a, b) = (c - half / z, c + half / z);
+            for i in (a.x / 24.0).floor() as i32..=(b.x / 24.0).floor() as i32 {
+                for j in (a.y / 24.0).floor() as i32..=(b.y / 24.0).floor() as i32 {
+                    let (x, y) = (i as f32 * 24.0 + 12.0, j as f32 * 24.0 + 12.0);
+                    if let Some(s) = building(x, y, hash(i, j)) {
+                        let p = at(x - s.x / 2.0, y - s.y / 2.0);
+                        draw_rectangle(p.x, p.y, s.x * z, s.y * z, Color::new(0.85, 0.72, 0.55, 1.0));
+                    }
+                }
+            }
+            for (x, y, w, h) in [(-109.0, -115.0, 6.0, 115.0), (43.0, 115.0, 34.0, 24.0)] {
+                let p = at(x, y);
+                draw_rectangle(p.x, p.y, w * z, h * z, Color::new(0.75, 0.2, 0.15, 1.0));
+            }
+        } else {
+            for k in CITIES {
+                let p = at(k.0 - k.2, k.1 - k.2);
+                draw_rectangle(p.x, p.y, k.2 * 2.0 * z, k.2 * 2.0 * z, Color::new(0.85, 0.72, 0.55, 0.3));
+            }
+        }
+        let text = |s: &str, p: Vec2, size: f32| {
+            let size = (sh * size) as u16;
+            let w = measure_text(s, Some(font), size, 1.0).width;
+            for (d, col) in [(2.0, BLACK), (0.0, WHITE)] {
+                draw_text_ex(s, p.x - w / 2.0 + d, p.y + d, TextParams { font: Some(font), font_size: size, color: col, ..Default::default() });
+            }
+        };
+        let names = ["Москва", "Промышленный", "Курортный", "Военный", "Студенческий", "Портовый"];
+        for (k, name) in CITIES.iter().zip(names) { text(name, at(k.0, k.1 - k.2 * 0.5), 0.04); }
+        for (i, v) in VILLAGES.iter().enumerate() { text(&format!("дер. {}", i + 1), at(v.0, v.1), 0.028); }
+        if z > 0.15 {
+            text("Красная площадь", at(0.0, 60.0), 0.03);
+        }
+        let p = at(self.pos.x, self.pos.y);
+        draw_circle(p.x, p.y, sh * 0.018, WHITE);
+        draw_circle(p.x, p.y, sh * 0.012, RED);
+        let close = Rect::new(20.0, 20.0, sh * 0.28, sh * 0.11);
+        draw_rectangle(close.x, close.y, close.w, close.h, Color::new(0.0, 0.0, 0.0, 0.75));
+        text("Закрыть", close.center(), 0.045);
+        if is_mouse_button_released(MouseButton::Left) && close.contains(mouse_position().into()) { self.open = false; }
     }
 }
