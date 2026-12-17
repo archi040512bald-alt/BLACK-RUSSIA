@@ -1,10 +1,10 @@
 [package]
-name = "black_russia"
+name = "blackrussia"
 version = "0.1.0"
 edition = "2021"
 
 [[bin]]
-name = "black_russia"
+name = "blackrussia"
 path = "main.rs"
 
 [dependencies]
