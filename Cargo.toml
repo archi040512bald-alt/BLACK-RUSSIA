@@ -9,6 +9,8 @@ path = "main.rs"
 
 [dependencies]
 macroquad = "0.4"
+# 0.9.4+ может требовать новый Rust, которого нет в сборочном образе
+fontdue = "=0.9.3"
 
 [profile.release]
 opt-level = 3
