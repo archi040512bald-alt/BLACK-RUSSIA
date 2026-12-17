@@ -1,0 +1,29 @@
+[package]
+name = "black_russia"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "black_russia"
+path = "main.rs"
+
+[dependencies]
+macroquad = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[package.metadata.android]
+package_name = "ru.freeride.blackrussia"
+label = "Black Russia"
+version_code = 1
+version_name = "0.1"
+build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
+fullscreen = true
+
+[package.metadata.android.activity_attributes]
+"android:screenOrientation" = "sensorLandscape"

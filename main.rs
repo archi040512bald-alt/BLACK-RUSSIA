@@ -1,0 +1,98 @@
+use macroquad::prelude::*;
+
+#[derive(PartialEq)]
+enum Screen { Menu, Settings, Soon }
+
+fn conf() -> Conf {
+    Conf { window_title: "Black Russia".into(), fullscreen: true, ..Default::default() }
+}
+
+fn label(text: &str, font: &Font, cx: f32, cy: f32, size: f32) {
+    let size = size as u16;
+    let d = measure_text(text, Some(font), size, 1.0);
+    draw_text_ex(text, cx - d.width / 2.0, cy + d.offset_y / 2.0,
+        TextParams { font: Some(font), font_size: size, color: WHITE, ..Default::default() });
+}
+
+#[macroquad::main(conf)]
+async fn main() {
+    let bg = Texture2D::from_file_with_format(include_bytes!("bg.png"), None);
+    bg.set_filter(FilterMode::Linear);
+    let font = load_ttf_font_from_bytes(include_bytes!("font.ttf")).unwrap();
+    // Кнопки в координатах рисунка (1672x941)
+    let buttons = [
+        Rect::new(14.0, 452.0, 438.0, 89.0),
+        Rect::new(17.0, 572.0, 438.0, 89.0),
+        Rect::new(19.0, 702.0, 438.0, 89.0),
+    ];
+    let mut screen = Screen::Menu;
+    let (mut rain, mut fps) = (true, false);
+
+    loop {
+        clear_background(BLACK);
+        let (sw, sh) = (screen_width(), screen_height());
+        let (iw, ih) = (1672.0, 941.0);
+        // Затемнённый фон по краям на широких экранах
+        let cover = (sw / iw).max(sh / ih);
+        draw_texture_ex(&bg, (sw - iw * cover) / 2.0, (sh - ih * cover) / 2.0, Color::new(0.3, 0.3, 0.3, 1.0),
+            DrawTextureParams { dest_size: Some(vec2(iw * cover, ih * cover)), ..Default::default() });
+        // Твой рисунок целиком, без обрезки
+        let s = (sw / iw).min(sh / ih);
+        let (ox, oy) = ((sw - iw * s) / 2.0, (sh - ih * s) / 2.0);
+        draw_texture_ex(&bg, ox, oy, WHITE,
+            DrawTextureParams { dest_size: Some(vec2(iw * s, ih * s)), ..Default::default() });
+        let map = |r: Rect| Rect::new(ox + r.x * s, oy + r.y * s, r.w * s, r.h * s);
+
+        if rain {
+            let t = get_time() as f32;
+            for i in 0..220 {
+                let x = (i as f32 * 137.3) % sw;
+                let y = (i as f32 * 71.7 + t * sh * (1.1 + (i % 5) as f32 * 0.1)) % sh;
+                draw_line(x, y, x - 4.0 * s, y + 22.0 * s, 1.5 * s, Color::new(0.8, 0.85, 1.0, 0.25));
+            }
+        }
+
+        let mouse: Vec2 = mouse_position().into();
+        let click = is_mouse_button_released(MouseButton::Left);
+
+        if screen == Screen::Menu {
+            for (i, b) in buttons.iter().enumerate() {
+                let r = map(*b);
+                if !r.contains(mouse) { continue; }
+                if is_mouse_button_down(MouseButton::Left) {
+                    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1.0, 1.0, 1.0, 0.25));
+                }
+                if click {
+                    match i {
+                        0 => screen = Screen::Soon,
+                        1 => screen = Screen::Settings,
+                        _ => std::process::exit(0),
+                    }
+                }
+            }
+            label("v0.1", &font, ox + 1610.0 * s, oy + 910.0 * s, 28.0 * s);
+        } else {
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.7));
+            let blue = Color::from_rgba(68, 85, 148, 255);
+            let button = |text: &str, y: f32| {
+                let r = map(Rect::new(586.0, y, 500.0, 90.0));
+                draw_rectangle(r.x, r.y, r.w, r.h, blue);
+                draw_rectangle(r.x, r.y, 14.0 * s, r.h, Color::from_rgba(224, 255, 255, 255));
+                label(text, &font, r.x + r.w / 2.0, r.y + r.h / 2.0, 44.0 * s);
+                click && r.contains(mouse)
+            };
+            if screen == Screen::Settings {
+                label("Настройки", &font, sw / 2.0, oy + 220.0 * s, 70.0 * s);
+                if button(if rain { "Дождь: вкл" } else { "Дождь: выкл" }, 330.0) { rain = !rain; }
+                if button(if fps { "FPS: вкл" } else { "FPS: выкл" }, 450.0) { fps = !fps; }
+            } else {
+                label("Свободная игра скоро появится", &font, sw / 2.0, oy + 340.0 * s, 56.0 * s);
+            }
+            if button("Назад", 620.0) { screen = Screen::Menu; }
+        }
+        if fps {
+            label(&format!("FPS {}", get_fps()), &font, ox + 100.0 * s, oy + 40.0 * s, 32.0 * s);
+        }
+        next_frame().await
+    }
+}
