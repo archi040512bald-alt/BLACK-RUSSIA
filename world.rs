@@ -1,5 +1,6 @@
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
+use crate::cars::{car_model, Quad};
 use std::collections::HashMap;
 
 const CH: f32 = 192.0;
@@ -306,7 +307,7 @@ impl Map {
     }
 }
 
-fn rgb(c: u32, k: f32) -> Color {
+pub(crate) fn rgb(c: u32, k: f32) -> Color {
     Color::new(((c >> 16) & 255) as f32 / 255.0 * k, ((c >> 8) & 255) as f32 / 255.0 * k, (c & 255) as f32 / 255.0 * k, 1.0)
 }
 #[derive(Default)]
@@ -406,12 +407,13 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
 }
 
 pub struct World {
+    car: Vec<Quad>,
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
 }
 impl World {
     pub fn new() -> Self {
-        World { m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
+        World { car: car_model(0x2B4C7E), m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
             tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new() }
     }
     pub fn load(&mut self, n: usize) -> f32 {
@@ -501,15 +503,10 @@ impl World {
             draw_cube((p + vec3(0.0, 2.0, 0.0)) * K, vec3(0.3, 4.0, 0.3) * K, None, DARKGRAY);
             draw_cube((p + vec3(0.0, 4.6, 0.0)) * K, vec3(0.8, 1.2, 0.8) * K, None, col);
         }
+        let rot = Vec2::from_angle(-self.angle);
+        let f = |v: Vec3| { let r = rot.rotate(vec2(v.x, v.z)); car + vec3(r.x, v.y, r.y) };
         let mut b = Builder::default();
-        let a = -self.angle;
-        let side = vec3(dir.y, 0.0, -dir.x);
-        b.boxy(car + vec3(0.0, 0.4, 0.0), a, 2.0, 0.8, 4.4, 0x26282E, 1.0);
-        b.boxy(car + vec3(0.0, 1.2, 0.0) - fwd * 0.3, a, 1.8, 0.7, 2.2, 0x44556A, 0.75);
-        for s in [-1.0, 1.0] {
-            for f in [-1.4, 1.4] { b.boxy(car + side * s + fwd * f, a, 0.4, 0.7, 0.8, 0x101010, 1.0); }
-            b.boxy(car + side * s * 0.65 - fwd * 2.22 + vec3(0.0, 0.8, 0.0), a, 0.4, 0.25, 0.1, 0xD02020, 1.0);
-        }
+        for (p, c) in &self.car { b.quad([f(p[0]), f(p[1]), f(p[2]), f(p[3])], *c); }
         b.flush();
         for mesh in &b.done { draw_mesh(mesh); }
 
