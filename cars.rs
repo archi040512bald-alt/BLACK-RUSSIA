@@ -94,4 +94,18 @@ impl CarModel {
             draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: None });
         }
     }
+
+    // отражение неба на кузове (режим «Ультра»): светлая плёнка на верхних поверхностях
+    pub fn draw_sheen(&self, at: Vec3, yaw: f32, k: f32, scale: f32) {
+        let rot = Vec2::from_angle(-yaw);
+        for d in self.draws.iter().filter(|d| d.kind == 0) {
+            let vs: Vec<Vertex> = d.v.iter().map(|v| {
+                let p = v.position * scale * 1.025;
+                let r = rot.rotate(vec2(p.x, p.z));
+                let a = ((v.position.y - 0.45) / 1.0).max(0.0).min(1.0) * 0.3;
+                Vertex::new2((at + vec3(r.x, p.y, r.y)) * k, Vec2::ZERO, Color::new(0.78, 0.88, 1.0, a))
+            }).collect();
+            draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: None });
+        }
+    }
 }

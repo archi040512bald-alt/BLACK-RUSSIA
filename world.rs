@@ -408,25 +408,37 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
     b.done
 }
 
+// центры клеток 6 м, лежащих в воде (для анимированной поверхности)
+fn water_cells(m: &Map, k: (i32, i32)) -> Vec<Vec2> {
+    let o = vec2(k.0 as f32, k.1 as f32) * CH;
+    let mut v = Vec::new();
+    for i in 0..32 { for j in 0..32 {
+        let p = o + vec2(i as f32 + 0.5, j as f32 + 0.5) * 6.0;
+        if m.water_dist(p) < 0.0 { v.push(p); }
+    } }
+    v
+}
+
 pub struct World {
-    car: CarModel, spin: f32, steer: f32, cam_yaw: f32, cam_pitch: f32, cam_t: f32, drag: Option<(u64, Vec2)>, rt: Option<(RenderTarget, (u32, u32))>, swipe: Option<(u64, Vec2)>,
+    car: CarModel, spin: f32, steer: f32, cam_yaw: f32, cam_pitch: f32, cam_t: f32, drag: Option<(u64, Vec2)>, rt: Option<(RenderTarget, (u32, u32))>, waters: HashMap<(i32, i32), Vec<Vec2>>, puffs: Vec<(Vec3, Vec3, f32)>, puff_t: f32, swipe: Option<(u64, Vec2)>,
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
 }
 impl World {
     pub fn new() -> Self {
-        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
+        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, waters: HashMap::new(), puffs: Vec::new(), puff_t: 0.0, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
             tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new() }
     }
     pub fn load(&mut self, n: usize, st: &Settings) -> f32 {
         let rad = [2, 3, 4][st.dist.min(2)];
         let (px, pz) = cell(self.pos, CH);
         self.chunks.retain(|k, _| (k.0 - px).abs() <= rad + 1 && (k.1 - pz).abs() <= rad + 1);
+        self.waters.retain(|k, _| (k.0 - px).abs() <= rad + 1 && (k.1 - pz).abs() <= rad + 1);
         let (mut left, mut ready) = (n, 0);
         for d in 0..=rad { for x in -d..=d { for z in -d..=d {
             if x.abs().max(z.abs()) != d { continue; }
             let k = (px + x, pz + z);
-            if !self.chunks.contains_key(&k) && left > 0 { let c = build(&self.m, k); self.chunks.insert(k, c); left -= 1; }
+            if !self.chunks.contains_key(&k) && left > 0 { let c = build(&self.m, k); self.chunks.insert(k, c); let wc = water_cells(&self.m, k); self.waters.insert(k, wc); left -= 1; }
             if self.chunks.contains_key(&k) { ready += 1; }
         } } }
         ready as f32 / ((2 * rad + 1) * (2 * rad + 1)) as f32
@@ -557,7 +569,7 @@ impl World {
         let rt = if st.res < 100 {
             let wh = ((sw * st.res as f32 / 100.0) as u32, (sh * st.res as f32 / 100.0) as u32);
             if self.rt.as_ref().map_or(true, |r| r.1 != wh) {
-                let t = render_target_ex(wh.0, wh.1, RenderTargetParams { sample_count: 0, depth: true });
+                let t = render_target(wh.0, wh.1);
                 t.texture.set_filter(FilterMode::Linear);
                 self.rt = Some((t, wh));
             }
@@ -578,6 +590,28 @@ impl World {
             let mid = vec2(k.0 as f32 + 0.5, k.1 as f32 + 0.5) * CH;
             if (mid - vec2(cp.x, cp.z)).dot(look) < -CH { continue; }
             for mesh in meshes { draw_mesh(mesh); }
+        }
+        let tm = get_time() as f32;
+        if st.water > 0 {
+            let stride = [1i32, 4, 2, 1, 1][st.water];
+            let wave = |x: f32, z: f32| if st.water >= 2 { (tm * 1.6 + x * 0.12).sin() * 0.18 + (tm * 1.1 + z * 0.17).cos() * 0.14 } else { 0.0 };
+            let mut wb = Builder::default();
+            for (k, cells) in &self.waters {
+                let mid = vec2(k.0 as f32 + 0.5, k.1 as f32 + 0.5) * CH;
+                if (mid - vec2(cp.x, cp.z)).dot(look) < -CH { continue; }
+                for c in cells {
+                    let (ix, iz) = ((c.x / 6.0).floor() as i32, (c.y / 6.0).floor() as i32);
+                    if ix.rem_euclid(stride) != 0 || iz.rem_euclid(stride) != 0 { continue; }
+                    let (sz, x0, z0) = (6.0 * stride as f32, ix as f32 * 6.0, iz as f32 * 6.0);
+                    let sh = 0.5 + 0.5 * (tm * 1.2 + x0 * 0.03 + z0 * 0.04).sin();
+                    let mut col = Color::new(0.16 + 0.06 * sh, 0.36 + 0.08 * sh, 0.58 + 0.08 * sh, 0.85);
+                    if st.water == 4 && hash(ix, iz ^ (tm * 2.0) as i32) > 0.94 { col = Color::new(0.85, 0.93, 1.0, 0.9); }
+                    let q = |x: f32, z: f32| vec3(x, -1.1 + wave(x, z), z);
+                    wb.quad([q(x0, z0), q(x0 + sz, z0), q(x0 + sz, z0 + sz), q(x0, z0 + sz)], [col; 4]);
+                }
+            }
+            wb.flush();
+            for mesh in &wb.done { draw_mesh(mesh); }
         }
         let t = get_time() % 30.0;
         let col = if t < 12.0 { GREEN } else if t < 15.0 { YELLOW } else { RED };
@@ -601,6 +635,30 @@ impl World {
             draw_mesh(&Mesh { vertices: v, indices: idx, texture: None });
         }
         self.car.draw(car, self.angle, self.spin, self.steer, K, CAR_SCALE);
+        if st.refl == 1 { self.car.draw_sheen(car, self.angle, K, CAR_SCALE); }
+        // эффекты: пыль из-под колёс, на высоком качестве ещё дождь
+        let maxp = [0usize, 24, 60][st.fx.min(2)];
+        self.puff_t += dt;
+        if maxp > 0 && self.speed.abs() > 4.0 && self.puff_t > 0.05 && self.puffs.len() < maxp {
+            self.puff_t = 0.0;
+            let back = vec3(-dir.x, 0.0, -dir.y);
+            let side = vec3(dir.y, 0.0, -dir.x) * macroquad::rand::gen_range(-1.0f32, 1.0) * 1.4;
+            self.puffs.push((car + back * 2.9 + side + vec3(0.0, 0.3, 0.0), vec3(macroquad::rand::gen_range(-0.6f32, 0.6), 1.0, macroquad::rand::gen_range(-0.6f32, 0.6)), 0.0));
+        }
+        for p in self.puffs.iter_mut() { p.2 += dt; p.0 += p.1 * dt; }
+        self.puffs.retain(|p| p.2 < 1.2);
+        for p in &self.puffs {
+            let a = 0.35 * (1.0 - p.2 / 1.2);
+            draw_cube(p.0 * K, Vec3::splat(0.6 + p.2 * 1.6) * K, None, Color::new(0.72, 0.7, 0.64, a));
+        }
+        if st.fx >= 2 {
+            for i in 0..140 {
+                let x = cp.x + (hash(i, 1) - 0.5) * 80.0;
+                let z = cp.z + (hash(i, 2) - 0.5) * 80.0;
+                let y = cp.y + 20.0 - (tm * 28.0 + hash(i, 3) * 40.0) % 40.0;
+                draw_line_3d(vec3(x, y, z) * K, vec3(x + 0.3, y + 1.3, z) * K, Color::new(0.8, 0.85, 1.0, 0.5));
+            }
+        }
 
         set_default_camera();
         if let Some(r) = &rt {
@@ -625,7 +683,7 @@ impl World {
                 let k = if knob.length() > 1.0 { knob.normalize() } else { knob };
                 draw_circle(stick.x + k.x * u * 0.9, stick.y + k.y * u * 0.9, u * 0.35, ring);
             }
-            _ => text("Свайп: влево/вправо руль, вверх газ, вниз тормоз", sw * 0.3, sh - u * 0.3),
+            _ => { text("Свайп: влево/вправо руль, вверх газ, вниз тормоз", sw * 0.3, sh - u * 0.3); }
         }
         if let Some(t) = &self.tex { draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(vec2(n, n)), ..Default::default() }); }
         let p = o + (self.pos + HALF) / (2.0 * HALF) * n;

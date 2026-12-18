@@ -7,8 +7,30 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 1.0, fps: 165, cam_h: 0, cam_zoom: true, refl: 0, shadow: 0, res: 100, aa: true, water: 2, fx: 1, dist: 1, ctrl: 1 }
+        Settings { volume: 1.0, fps: 165, cam_h: 0, cam_zoom: true, refl: 0, shadow: 0, res: 100, aa: false, water: 2, fx: 1, dist: 1, ctrl: 1 }
     }
+}
+fn path() -> String {
+    #[cfg(target_os = "android")]
+    { let d = "/data/data/ru.freeride.blackrussia/files"; let _ = std::fs::create_dir_all(d); format!("{}/settings.txt", d) }
+    #[cfg(not(target_os = "android"))]
+    { "settings.txt".to_string() }
+}
+pub fn load() -> Settings {
+    let mut s = Settings::default();
+    if let Ok(t) = std::fs::read_to_string(path()) {
+        let v: Vec<f32> = t.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if v.len() == 12 {
+            s = Settings { volume: v[0].max(0.0).min(1.0), fps: (v[1] as u32).max(30).min(240), cam_h: (v[2] as usize).min(2), cam_zoom: v[3] > 0.5,
+                refl: (v[4] as usize).min(1), shadow: (v[5] as usize).min(1), res: (v[6] as u32).max(30).min(100), aa: v[7] > 0.5,
+                water: (v[8] as usize).min(4), fx: (v[9] as usize).min(2), dist: (v[10] as usize).min(2), ctrl: (v[11] as usize).min(3) };
+        }
+    }
+    s
+}
+pub fn save(s: &Settings) {
+    let t = format!("{} {} {} {} {} {} {} {} {} {} {} {}", s.volume, s.fps, s.cam_h, s.cam_zoom as u8, s.refl, s.shadow, s.res, s.aa as u8, s.water, s.fx, s.dist, s.ctrl);
+    let _ = std::fs::write(path(), t);
 }
 pub enum Act { None, Back, Apply }
 pub struct SettingsUi { pub work: Settings, tab: usize, hz: u32 }
@@ -106,7 +128,7 @@ impl SettingsUi {
                 let mut t = (w.res as f32 - 30.0) / 70.0;
                 c.slider(next(), "Разрешение", &mut t, 0, &|t| format!("{}%", 30 + (t * 70.0).round() as u32));
                 w.res = 30 + (t * 70.0).round() as u32;
-                c.toggle(next(), "Сглаживание", &mut w.aa);
+                c.toggle(next(), "Сглаживание (после перезапуска)", &mut w.aa);
                 let mut t = w.water as f32 / 4.0;
                 c.slider(next(), "Качество воды", &mut t, 5, &|t| ["Минимальное", "Низкое", "Среднее", "Высокое", "Ультра"][(t * 4.0).round() as usize].to_string());
                 w.water = (t * 4.0).round() as usize;

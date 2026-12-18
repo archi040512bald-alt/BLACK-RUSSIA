@@ -10,7 +10,7 @@ use world::Ev;
 enum Screen { Menu, Settings, Loading, Game }
 
 fn conf() -> Conf {
-    Conf { window_title: "Black Russia".into(), fullscreen: true, ..Default::default() }
+    Conf { window_title: "Black Russia".into(), fullscreen: true, sample_count: if settings::load().aa { 4 } else { 1 }, ..Default::default() }
 }
 
 fn label(text: &str, font: &Font, cx: f32, cy: f32, size: f32) {
@@ -36,7 +36,7 @@ async fn main() {
     // Кнопки в координатах рисунка (1672x941)
     let buttons = [Rect::new(14.0, 452.0, 438.0, 89.0), Rect::new(17.0, 572.0, 438.0, 89.0), Rect::new(19.0, 702.0, 438.0, 89.0)];
     let (mut screen, mut back) = (Screen::Menu, Screen::Menu);
-    let mut st = Settings::default();
+    let mut st = settings::load();
     let mut ui: Option<SettingsUi> = None;
     let (mut seen, mut hz) = (0, 120u32);
 
@@ -101,7 +101,7 @@ async fn main() {
             Screen::Settings => {
                 if let Some(u) = ui.as_mut() {
                     match u.frame(&set_bg, &font) {
-                        Act::Apply => { st = u.work.clone(); screen = back; }
+                        Act::Apply => { st = u.work.clone(); settings::save(&st); screen = back; }
                         Act::Back => screen = back,
                         Act::None => {}
                     }
