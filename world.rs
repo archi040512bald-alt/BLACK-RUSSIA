@@ -1,12 +1,13 @@
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
 use crate::cars::CarModel;
+use crate::settings::Settings;
 use std::collections::HashMap;
 
 const CH: f32 = 192.0;
 const HALF: f32 = 4650.0; // ~86 км²
 const K: f32 = 0.1;
-const R: i32 = 3;
+pub enum Ev { None, Menu, Settings }
 const CAR_SCALE: f32 = 1.4; // машина крупнее реальной для удобства
 pub const SKY: Color = Color::new(0.62, 0.70, 0.80, 1.0);
 
@@ -408,26 +409,27 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
 }
 
 pub struct World {
-    car: CarModel, spin: f32, steer: f32, cam_yaw: f32, cam_pitch: f32, cam_t: f32, drag: Option<(u64, Vec2)>,
+    car: CarModel, spin: f32, steer: f32, cam_yaw: f32, cam_pitch: f32, cam_t: f32, drag: Option<(u64, Vec2)>, rt: Option<(RenderTarget, (u32, u32))>, swipe: Option<(u64, Vec2)>,
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
 }
 impl World {
     pub fn new() -> Self {
-        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
+        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
             tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new() }
     }
-    pub fn load(&mut self, n: usize) -> f32 {
+    pub fn load(&mut self, n: usize, st: &Settings) -> f32 {
+        let rad = [2, 3, 4][st.dist.min(2)];
         let (px, pz) = cell(self.pos, CH);
-        self.chunks.retain(|k, _| (k.0 - px).abs() <= R + 1 && (k.1 - pz).abs() <= R + 1);
+        self.chunks.retain(|k, _| (k.0 - px).abs() <= rad + 1 && (k.1 - pz).abs() <= rad + 1);
         let (mut left, mut ready) = (n, 0);
-        for d in 0..=R { for x in -d..=d { for z in -d..=d {
+        for d in 0..=rad { for x in -d..=d { for z in -d..=d {
             if x.abs().max(z.abs()) != d { continue; }
             let k = (px + x, pz + z);
             if !self.chunks.contains_key(&k) && left > 0 { let c = build(&self.m, k); self.chunks.insert(k, c); left -= 1; }
             if self.chunks.contains_key(&k) { ready += 1; }
         } } }
-        ready as f32 / ((2 * R + 1) * (2 * R + 1)) as f32
+        ready as f32 / ((2 * rad + 1) * (2 * rad + 1)) as f32
     }
     fn map_image(&self) -> Texture2D {
         const N: u32 = 384;
@@ -460,19 +462,57 @@ impl World {
             draw_triangle(q[0], q[2], q[3], rgb(h.col, 0.9));
         }
     }
-    pub fn frame(&mut self, font: &Font) -> bool {
-        self.load(1);
+    pub fn frame(&mut self, font: &Font, st: &Settings) -> Ev {
+        self.load(1, st);
         let (sw, sh) = (screen_width(), screen_height());
         if self.tex.is_none() { self.tex = Some(self.map_image()); }
-        if self.open { self.full_map(font); return false; }
+        if self.open { return self.full_map(font); }
         let u = sh * 0.2;
-        let pads = [Rect::new(u * 0.3, sh - u * 1.3, u, u), Rect::new(u * 1.5, sh - u * 1.3, u, u),
-            Rect::new(sw - u * 1.3, sh - u * 1.3, u, u), Rect::new(sw - u * 2.5, sh - u * 1.3, u, u)];
+        let dt = get_frame_time().min(0.05);
         let ts = touches();
         let held = |r: Rect| ts.iter().any(|t| r.contains(t.position));
-        let dt = get_frame_time().min(0.05);
+        let n = u * 1.4;
+        let o = vec2(sw - n - 20.0, 20.0);
+        let (mini, exit) = (Rect::new(o.x, o.y, n, n), Rect::new(20.0, 20.0, u * 1.2, u * 0.5));
+        let (pad_l, pad_r) = (Rect::new(u * 0.3, sh - u * 1.3, u, u), Rect::new(u * 1.5, sh - u * 1.3, u, u));
+        let (gas, brk) = (Rect::new(sw - u * 1.3, sh - u * 1.3, u, u), Rect::new(sw - u * 2.5, sh - u * 1.3, u, u));
+        let stick = vec2(u * 1.4, sh - u * 1.4);
+        let sz = Rect::new(stick.x - u * 1.1, stick.y - u * 1.1, u * 2.2, u * 2.2);
+        let low = Rect::new(0.0, sh * 0.5, sw, sh * 0.5);
+        // зоны, которые не крутят камеру
+        let mut zones = vec![mini, exit];
+        match st.ctrl { 1 => zones.extend_from_slice(&[pad_l, pad_r, gas, brk]), 0 => zones.extend_from_slice(&[sz, gas, brk]), 2 => zones.push(low), _ => zones.push(sz) }
+
+        // управление
+        let (mut turn, mut gas_on, mut brake_on) = (0.0f32, false, false);
+        let mut knob = Vec2::ZERO;
+        match st.ctrl {
+            1 => { turn = held(pad_l) as i32 as f32 - held(pad_r) as i32 as f32; gas_on = held(gas); brake_on = held(brk); }
+            0 => {
+                gas_on = held(gas); brake_on = held(brk);
+                if let Some(t) = ts.iter().find(|t| sz.contains(t.position)) { knob = (t.position - stick) / (u * 0.9); turn = -knob.x.max(-1.0).min(1.0); }
+            }
+            3 => {
+                if let Some(t) = ts.iter().find(|t| sz.contains(t.position)) {
+                    knob = (t.position - stick) / (u * 0.9);
+                    turn = -knob.x.max(-1.0).min(1.0); gas_on = knob.y < -0.3; brake_on = knob.y > 0.3;
+                }
+            }
+            _ => {
+                match ts.iter().find(|t| low.contains(t.position) && !mini.contains(t.position)) {
+                    Some(t) => match self.swipe {
+                        Some((id, start)) if id == t.id => {
+                            let d = t.position - start;
+                            turn = -(d.x / (sw * 0.12)).max(-1.0).min(1.0); gas_on = d.y < -sh * 0.04; brake_on = d.y > sh * 0.04;
+                        }
+                        _ => self.swipe = Some((t.id, t.position)),
+                    },
+                    None => self.swipe = None,
+                }
+            }
+        }
         // камера: палец по свободной части экрана крутит её вокруг машины
-        let zones = [pads[0], pads[1], pads[2], pads[3], Rect::new(sw - u * 1.4 - 20.0, 20.0, u * 1.4, u * 1.4), Rect::new(20.0, 20.0, u * 1.2, u * 0.5)];
+        let pitch0 = [0.3f32, 0.38, 0.52][st.cam_h.min(2)];
         let mut moved = false;
         for t in ts.iter().filter(|t| !zones.iter().any(|z| z.contains(t.position))) {
             match (t.phase, self.drag) {
@@ -491,16 +531,15 @@ impl World {
         if moved || self.drag.is_some() { self.cam_t = 0.0; }
         else if self.speed.abs() > 1.0 { self.cam_t += dt; } else { self.cam_t = 0.0; }
         if self.cam_t > 2.0 {
-            // через 2 секунды езды камера плавно возвращается за машину
-            self.cam_yaw = (self.cam_yaw + std::f32::consts::PI).rem_euclid(2.0 * std::f32::consts::PI) - std::f32::consts::PI;
+            let pi = std::f32::consts::PI;
+            self.cam_yaw = (self.cam_yaw + pi).rem_euclid(2.0 * pi) - pi;
             let k = (dt * 4.0).min(1.0);
             self.cam_yaw -= self.cam_yaw * k;
-            self.cam_pitch += (0.38 - self.cam_pitch) * k;
+            self.cam_pitch += (pitch0 - self.cam_pitch) * k;
         }
-        if held(pads[2]) { self.speed += 12.0 * dt; }
-        if held(pads[3]) { self.speed -= 20.0 * dt; }
+        if gas_on { self.speed += 12.0 * dt; }
+        if brake_on { self.speed -= 20.0 * dt; }
         self.speed = (self.speed * (1.0 - 0.3 * dt)).max(-8.0).min(38.0);
-        let turn = (held(pads[0]) as i32 - held(pads[1]) as i32) as f32;
         self.angle += turn * dt * 1.8 * (self.speed / 10.0).max(-1.0).min(1.0);
         self.spin += self.speed * dt / (0.31 * CAR_SCALE);
         self.steer += (turn * 0.45 - self.steer) * (dt * 8.0).min(1.0);
@@ -514,17 +553,30 @@ impl World {
         let on_road = Map::near(&self.m.segs, next) < 1.0;
         if hit || (!on_road && self.m.water_dist(next) < 0.0) || next.x.abs() > HALF || next.y.abs() > HALF { self.speed = 0.0; } else { self.pos = next; }
 
-        clear_background(SKY);
+        // разрешение: при <100% рисуем в уменьшенную текстуру
+        let rt = if st.res < 100 {
+            let wh = ((sw * st.res as f32 / 100.0) as u32, (sh * st.res as f32 / 100.0) as u32);
+            if self.rt.as_ref().map_or(true, |r| r.1 != wh) {
+                let t = render_target_ex(wh.0, wh.1, RenderTargetParams { sample_count: 0, depth: true });
+                t.texture.set_filter(FilterMode::Linear);
+                self.rt = Some((t, wh));
+            }
+            self.rt.as_ref().map(|r| r.0.clone())
+        } else { None };
+
         let y = if on_road { road_y(&self.m, self.pos) } else { self.m.height(self.pos) };
         let car = vec3(self.pos.x, y, self.pos.y);
         let ca = self.angle + self.cam_yaw;
-        let off = vec3(-ca.sin() * self.cam_pitch.cos(), self.cam_pitch.sin(), -ca.cos() * self.cam_pitch.cos()) * 10.5;
+        let dist = 10.5 + if st.cam_zoom { self.speed.abs() * 0.15 } else { 0.0 };
+        let off = vec3(-ca.sin() * self.cam_pitch.cos(), self.cam_pitch.sin(), -ca.cos() * self.cam_pitch.cos()) * dist;
         let cp = car + off + vec3(0.0, 1.2, 0.0);
         let cy = cp.y.max(self.m.height(vec2(cp.x, cp.z)) + 1.0);
-        set_camera(&Camera3D { position: vec3(cp.x, cy, cp.z) * K, target: (car + vec3(0.0, 1.5, 0.0)) * K, up: vec3(0.0, 1.0, 0.0), ..Default::default() });
+        set_camera(&Camera3D { position: vec3(cp.x, cy, cp.z) * K, target: (car + vec3(0.0, 1.5, 0.0)) * K, up: vec3(0.0, 1.0, 0.0), render_target: rt.clone(), ..Default::default() });
+        clear_background(SKY);
+        let look = vec2(-off.x, -off.z).normalize_or_zero();
         for (k, meshes) in &self.chunks {
             let mid = vec2(k.0 as f32 + 0.5, k.1 as f32 + 0.5) * CH;
-            if (mid - self.pos).dot(dir) < -CH { continue; }
+            if (mid - vec2(cp.x, cp.z)).dot(look) < -CH { continue; }
             for mesh in meshes { draw_mesh(mesh); }
         }
         let t = get_time() % 30.0;
@@ -535,35 +587,65 @@ impl World {
             draw_cube((p + vec3(0.0, 2.0, 0.0)) * K, vec3(0.3, 4.0, 0.3) * K, None, DARKGRAY);
             draw_cube((p + vec3(0.0, 4.6, 0.0)) * K, vec3(0.8, 1.2, 0.8) * K, None, col);
         }
+        if st.shadow == 1 { self.car.draw_shadow(car, self.angle, K, CAR_SCALE); } else {
+            // оптимизированная тень: тёмное пятно под машиной
+            let rot = Vec2::from_angle(-self.angle);
+            let shade = Color::new(0.0, 0.0, 0.0, 0.35);
+            let mut v = vec![Vertex::new2(vec3(car.x, car.y + 0.1, car.z) * K, Vec2::ZERO, shade)];
+            for a in 0..=16 {
+                let (s, c) = ((a as f32 * 0.3927).sin(), (a as f32 * 0.3927).cos());
+                let r = rot.rotate(vec2(c * 1.6, s * 3.3));
+                v.push(Vertex::new2(vec3(car.x + r.x, car.y + 0.1, car.z + r.y) * K, Vec2::ZERO, shade));
+            }
+            let idx: Vec<u16> = (1..=16).flat_map(|a| [0, a as u16, a as u16 + 1]).collect();
+            draw_mesh(&Mesh { vertices: v, indices: idx, texture: None });
+        }
         self.car.draw(car, self.angle, self.spin, self.steer, K, CAR_SCALE);
 
         set_default_camera();
-        let text = |s: &str, x: f32, y: f32| draw_text_ex(s, x, y, TextParams { font: Some(font), font_size: (u * 0.22) as u16, color: WHITE, ..Default::default() });
-        for (r, s) in pads.iter().zip(["<", ">", "ГАЗ", "ТОРМ"]) {
-            draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.0, 0.0, 0.0, if held(*r) { 0.6 } else { 0.3 }));
-            text(s, r.x + r.w * 0.2, r.y + r.h * 0.6);
+        if let Some(r) = &rt {
+            draw_texture_ex(&r.texture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(sw, sh)), flip_y: true, ..Default::default() });
         }
-        let n = u * 1.4;
-        let o = vec2(sw - n - 20.0, 20.0);
+        let text = |s: &str, x: f32, y: f32| draw_text_ex(s, x, y, TextParams { font: Some(font), font_size: (u * 0.22) as u16, color: WHITE, ..Default::default() });
+        let pad = |r: Rect, s: &str| {
+            draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.0, 0.0, 0.0, if held(r) { 0.6 } else { 0.3 }));
+            text(s, r.x + r.w * 0.2, r.y + r.h * 0.6);
+        };
+        let ring = Color::new(1.0, 1.0, 1.0, 0.6);
+        match st.ctrl {
+            1 => { pad(pad_l, "<"); pad(pad_r, ">"); pad(gas, "ГАЗ"); pad(brk, "ТОРМ"); }
+            0 => {
+                pad(gas, "ГАЗ"); pad(brk, "ТОРМ");
+                draw_circle_lines(stick.x, stick.y, u * 0.85, 8.0, ring);
+                let a = -turn * 1.4;
+                for k in 0..3 { let t = a + k as f32 * 2.094; draw_line(stick.x, stick.y, stick.x + t.sin() * u * 0.85, stick.y - t.cos() * u * 0.85, 6.0, ring); }
+            }
+            3 => {
+                draw_circle(stick.x, stick.y, u * 0.9, Color::new(0.0, 0.0, 0.0, 0.3));
+                let k = if knob.length() > 1.0 { knob.normalize() } else { knob };
+                draw_circle(stick.x + k.x * u * 0.9, stick.y + k.y * u * 0.9, u * 0.35, ring);
+            }
+            _ => text("Свайп: влево/вправо руль, вверх газ, вниз тормоз", sw * 0.3, sh - u * 0.3),
+        }
         if let Some(t) = &self.tex { draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(vec2(n, n)), ..Default::default() }); }
         let p = o + (self.pos + HALF) / (2.0 * HALF) * n;
         draw_circle(p.x, p.y, n * 0.03, RED);
         text(&format!("{} км/ч   FPS {}", (self.speed.abs() * 3.6) as i32, get_fps()), u * 1.6, u * 0.4);
-        let exit = Rect::new(20.0, 20.0, u * 1.2, u * 0.5);
         draw_rectangle(exit.x, exit.y, exit.w, exit.h, Color::new(0.0, 0.0, 0.0, 0.5));
         text("Меню", exit.x + u * 0.25, exit.y + u * 0.33);
         let click = is_mouse_button_released(MouseButton::Left);
-        if click && Rect::new(o.x, o.y, n, n).contains(mouse_position().into()) {
+        let mouse: Vec2 = mouse_position().into();
+        if click && mini.contains(mouse) {
             self.open = true;
             self.speed = 0.0;
             self.center = self.pos;
             self.zoom = sh / 2500.0;
             self.fingers.clear();
         }
-        click && exit.contains(mouse_position().into())
+        if click && exit.contains(mouse) { Ev::Menu } else { Ev::None }
     }
 
-    fn full_map(&mut self, font: &Font) {
+    fn full_map(&mut self, font: &Font) -> Ev {
         let (sw, sh) = (screen_width(), screen_height());
         let half = vec2(sw, sh) * 0.5;
         let now: Vec<(u64, Vec2)> = touches().iter().filter(|t| !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled))
@@ -598,9 +680,27 @@ impl World {
         let p = at(self.pos);
         draw_circle(p.x, p.y, sh * 0.018, WHITE);
         draw_circle(p.x, p.y, sh * 0.012, RED);
-        let close = Rect::new(20.0, 20.0, sh * 0.28, sh * 0.11);
-        draw_rectangle(close.x, close.y, close.w, close.h, Color::new(0.0, 0.0, 0.0, 0.75));
-        text("Закрыть", close.center(), 0.045);
-        if is_mouse_button_released(MouseButton::Left) && close.contains(mouse_position().into()) { self.open = false; }
+        let bar = sh * 0.2;
+        for i in 0..16 {
+            let a = (i as f32 / 15.0).powf(1.5) * 0.92;
+            draw_rectangle(0.0, sh - bar + bar * i as f32 / 16.0, sw, bar / 16.0 + 1.0, Color::new(0.0, 0.0, 0.0, a));
+        }
+        let (rel, mp): (bool, Vec2) = (is_mouse_button_released(MouseButton::Left), mouse_position().into());
+        let mut ev = Ev::None;
+        let (ic, dark) = (Color::new(0.93, 0.93, 0.93, 1.0), Color::new(0.08, 0.08, 0.08, 1.0));
+        for (i, (fx, name)) in [(0.33f32, "Продолжить"), (0.5, "Настройки"), (0.67, "Выход")].iter().enumerate() {
+            let (cx, cy, r) = (sw * fx, sh - bar * 0.58, sh * 0.045);
+            match i {
+                0 => draw_triangle(vec2(cx - r * 0.7, cy - r), vec2(cx - r * 0.7, cy + r), vec2(cx + r * 0.9, cy), ic),
+                1 => { draw_poly(cx, cy, 8, r * 1.2, 0.0, ic); draw_poly(cx, cy, 8, r * 1.2, 22.5, ic); draw_circle(cx, cy, r * 0.5, dark); }
+                _ => { draw_rectangle(cx - r * 0.7, cy - r, r * 1.4, r * 2.0, ic); draw_rectangle(cx - r * 0.45, cy - r * 0.8, r * 0.9, r * 1.6, dark); draw_circle(cx + r * 0.2, cy, r * 0.1, ic); }
+            }
+            text(name, vec2(cx, sh - bar * 0.12), 0.06);
+            if rel && Rect::new(cx - sw * 0.08, sh - bar, sw * 0.16, bar).contains(mp) {
+                match i { 0 => self.open = false, 1 => ev = Ev::Settings, _ => ev = Ev::Menu }
+            }
+        }
+        for x in [0.415f32, 0.585] { draw_line(sw * x, sh - bar * 0.75, sw * x, sh - bar * 0.1, 2.0, Color::new(1.0, 1.0, 1.0, 0.4)); }
+        ev
     }
 }

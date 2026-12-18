@@ -81,4 +81,17 @@ impl CarModel {
             }
         }
     }
+
+    // плоская тень кузова на земле (режим «Ультра»)
+    pub fn draw_shadow(&self, at: Vec3, yaw: f32, k: f32, scale: f32) {
+        let rot = Vec2::from_angle(-yaw);
+        for d in self.draws.iter().filter(|d| d.kind == 0) {
+            let vs: Vec<Vertex> = d.v.iter().map(|v| {
+                let p = v.position * scale;
+                let r = rot.rotate(vec2(p.x + p.y * 0.4, p.z + p.y * 0.4));
+                Vertex::new2(vec3(at.x + r.x, at.y + 0.1, at.z + r.y) * k, Vec2::ZERO, Color::new(0.0, 0.0, 0.0, 0.3))
+            }).collect();
+            draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: None });
+        }
+    }
 }
