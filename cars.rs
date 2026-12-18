@@ -55,9 +55,9 @@ impl CarModel {
     }
 
     // at: низ машины на земле, yaw: курс, spin: вращение колёс, steer: поворот передних колёс
-    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, k: f32) {
+    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, k: f32, scale: f32) {
         let rot = Vec2::from_angle(-yaw);
-        let place = |p: Vec3| { let r = rot.rotate(vec2(p.x, p.z)); (at + vec3(r.x, p.y, r.y)) * k };
+        let place = |p: Vec3| { let p = p * scale; let r = rot.rotate(vec2(p.x, p.z)); (at + vec3(r.x, p.y, r.y)) * k };
         let (sc, ss) = (spin.cos(), spin.sin());
         let (tc, ts) = (steer.cos(), steer.sin());
         for pass in 0..2u8 {

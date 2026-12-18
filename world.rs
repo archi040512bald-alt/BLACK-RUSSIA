@@ -7,6 +7,7 @@ const CH: f32 = 192.0;
 const HALF: f32 = 4650.0; // ~86 км²
 const K: f32 = 0.1;
 const R: i32 = 3;
+const CAR_SCALE: f32 = 1.4; // машина крупнее реальной для удобства
 pub const SKY: Color = Color::new(0.62, 0.70, 0.80, 1.0);
 
 struct Rng(u32);
@@ -407,13 +408,13 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
 }
 
 pub struct World {
-    car: CarModel, spin: f32, steer: f32,
+    car: CarModel, spin: f32, steer: f32, cam_yaw: f32, cam_pitch: f32, cam_t: f32, drag: Option<(u64, Vec2)>,
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
 }
 impl World {
     pub fn new() -> Self {
-        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
+        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
             tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new() }
     }
     pub fn load(&mut self, n: usize) -> f32 {
@@ -470,19 +471,45 @@ impl World {
         let ts = touches();
         let held = |r: Rect| ts.iter().any(|t| r.contains(t.position));
         let dt = get_frame_time().min(0.05);
+        // камера: палец по свободной части экрана крутит её вокруг машины
+        let zones = [pads[0], pads[1], pads[2], pads[3], Rect::new(sw - u * 1.4 - 20.0, 20.0, u * 1.4, u * 1.4), Rect::new(20.0, 20.0, u * 1.2, u * 0.5)];
+        let mut moved = false;
+        for t in ts.iter().filter(|t| !zones.iter().any(|z| z.contains(t.position))) {
+            match (t.phase, self.drag) {
+                (TouchPhase::Started, _) => self.drag = Some((t.id, t.position)),
+                (TouchPhase::Moved, Some((id, last))) if id == t.id => {
+                    let d = t.position - last;
+                    self.cam_yaw -= d.x * 0.006;
+                    self.cam_pitch = (self.cam_pitch + d.y * 0.004).max(0.05).min(1.3);
+                    self.drag = Some((id, t.position));
+                    moved = true;
+                }
+                _ => {}
+            }
+        }
+        if !ts.iter().any(|t| Some(t.id) == self.drag.map(|d| d.0) && !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled)) { self.drag = None; }
+        if moved || self.drag.is_some() { self.cam_t = 0.0; }
+        else if self.speed.abs() > 1.0 { self.cam_t += dt; } else { self.cam_t = 0.0; }
+        if self.cam_t > 2.0 {
+            // через 2 секунды езды камера плавно возвращается за машину
+            self.cam_yaw = (self.cam_yaw + std::f32::consts::PI).rem_euclid(2.0 * std::f32::consts::PI) - std::f32::consts::PI;
+            let k = (dt * 4.0).min(1.0);
+            self.cam_yaw -= self.cam_yaw * k;
+            self.cam_pitch += (0.38 - self.cam_pitch) * k;
+        }
         if held(pads[2]) { self.speed += 12.0 * dt; }
         if held(pads[3]) { self.speed -= 20.0 * dt; }
         self.speed = (self.speed * (1.0 - 0.3 * dt)).max(-8.0).min(38.0);
         let turn = (held(pads[0]) as i32 - held(pads[1]) as i32) as f32;
         self.angle += turn * dt * 1.8 * (self.speed / 10.0).max(-1.0).min(1.0);
-        self.spin += self.speed * dt / 0.31;
+        self.spin += self.speed * dt / (0.31 * CAR_SCALE);
         self.steer += (turn * 0.45 - self.steer) * (dt * 8.0).min(1.0);
         let dir = vec2(self.angle.sin(), self.angle.cos());
         let next = self.pos + dir * self.speed * dt;
         let (i, j) = cell(next, 96.0);
         let hit = (i - 1..=i + 1).any(|x| (j - 1..=j + 1).any(|y| self.m.blds.get(&(x, y)).map_or(false, |v| v.iter().any(|h| {
             let q = Vec2::from_angle(-h.ang).rotate(next - h.p);
-            h.h > 1.0 && q.x.abs() < h.w / 2.0 + 1.0 && q.y.abs() < h.d / 2.0 + 1.0
+            h.h > 1.0 && q.x.abs() < h.w / 2.0 + 1.8 && q.y.abs() < h.d / 2.0 + 1.8
         }))));
         let on_road = Map::near(&self.m.segs, next) < 1.0;
         if hit || (!on_road && self.m.water_dist(next) < 0.0) || next.x.abs() > HALF || next.y.abs() > HALF { self.speed = 0.0; } else { self.pos = next; }
@@ -490,8 +517,11 @@ impl World {
         clear_background(SKY);
         let y = if on_road { road_y(&self.m, self.pos) } else { self.m.height(self.pos) };
         let car = vec3(self.pos.x, y, self.pos.y);
-        let fwd = vec3(dir.x, 0.0, dir.y);
-        set_camera(&Camera3D { position: (car - fwd * 14.0 + vec3(0.0, 6.5, 0.0)) * K, target: (car + fwd * 8.0) * K, up: vec3(0.0, 1.0, 0.0), ..Default::default() });
+        let ca = self.angle + self.cam_yaw;
+        let off = vec3(-ca.sin() * self.cam_pitch.cos(), self.cam_pitch.sin(), -ca.cos() * self.cam_pitch.cos()) * 10.5;
+        let cp = car + off + vec3(0.0, 1.2, 0.0);
+        let cy = cp.y.max(self.m.height(vec2(cp.x, cp.z)) + 1.0);
+        set_camera(&Camera3D { position: vec3(cp.x, cy, cp.z) * K, target: (car + vec3(0.0, 1.5, 0.0)) * K, up: vec3(0.0, 1.0, 0.0), ..Default::default() });
         for (k, meshes) in &self.chunks {
             let mid = vec2(k.0 as f32 + 0.5, k.1 as f32 + 0.5) * CH;
             if (mid - self.pos).dot(dir) < -CH { continue; }
@@ -505,7 +535,7 @@ impl World {
             draw_cube((p + vec3(0.0, 2.0, 0.0)) * K, vec3(0.3, 4.0, 0.3) * K, None, DARKGRAY);
             draw_cube((p + vec3(0.0, 4.6, 0.0)) * K, vec3(0.8, 1.2, 0.8) * K, None, col);
         }
-        self.car.draw(car, self.angle, self.spin, self.steer, K);
+        self.car.draw(car, self.angle, self.spin, self.steer, K, CAR_SCALE);
 
         set_default_camera();
         let text = |s: &str, x: f32, y: f32| draw_text_ex(s, x, y, TextParams { font: Some(font), font_size: (u * 0.22) as u16, color: WHITE, ..Default::default() });
