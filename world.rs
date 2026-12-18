@@ -1,6 +1,6 @@
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
-use crate::cars::{car_model, Quad};
+use crate::cars::CarModel;
 use std::collections::HashMap;
 
 const CH: f32 = 192.0;
@@ -407,13 +407,13 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
 }
 
 pub struct World {
-    car: Vec<Quad>,
+    car: CarModel, spin: f32, steer: f32,
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
 }
 impl World {
     pub fn new() -> Self {
-        World { car: car_model(0x2B4C7E), m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
+        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
             tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new() }
     }
     pub fn load(&mut self, n: usize) -> f32 {
@@ -475,6 +475,8 @@ impl World {
         self.speed = (self.speed * (1.0 - 0.3 * dt)).max(-8.0).min(38.0);
         let turn = (held(pads[0]) as i32 - held(pads[1]) as i32) as f32;
         self.angle += turn * dt * 1.8 * (self.speed / 10.0).max(-1.0).min(1.0);
+        self.spin += self.speed * dt / 0.31;
+        self.steer += (turn * 0.45 - self.steer) * (dt * 8.0).min(1.0);
         let dir = vec2(self.angle.sin(), self.angle.cos());
         let next = self.pos + dir * self.speed * dt;
         let (i, j) = cell(next, 96.0);
@@ -503,12 +505,7 @@ impl World {
             draw_cube((p + vec3(0.0, 2.0, 0.0)) * K, vec3(0.3, 4.0, 0.3) * K, None, DARKGRAY);
             draw_cube((p + vec3(0.0, 4.6, 0.0)) * K, vec3(0.8, 1.2, 0.8) * K, None, col);
         }
-        let rot = Vec2::from_angle(-self.angle);
-        let f = |v: Vec3| { let r = rot.rotate(vec2(v.x, v.z)); car + vec3(r.x, v.y, r.y) };
-        let mut b = Builder::default();
-        for (p, c) in &self.car { b.quad([f(p[0]), f(p[1]), f(p[2]), f(p[3])], *c); }
-        b.flush();
-        for mesh in &b.done { draw_mesh(mesh); }
+        self.car.draw(car, self.angle, self.spin, self.steer, K);
 
         set_default_camera();
         let text = |s: &str, x: f32, y: f32| draw_text_ex(s, x, y, TextParams { font: Some(font), font_size: (u * 0.22) as u16, color: WHITE, ..Default::default() });

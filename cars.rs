@@ -1,59 +1,84 @@
-// Машины: модели и (позже) трафик. Здесь же будет загрузка готовых моделей.
-use crate::world::rgb;
+// Машины: загрузка готовой модели (car.bin) и, позже, NPC-трафик.
+use macroquad::models::Vertex;
 use macroquad::prelude::*;
 
-pub type Quad = ([Vec3; 4], [Color; 4]);
-// кузов собран из скруглённых сечений вдоль длины, не из коробок
-pub fn car_model(body: u32) -> Vec<Quad> {
-    let prof = [(0.0, 0.78), (0.08, 0.92), (0.22, 1.0), (0.31, 1.38), (0.42, 1.46), (0.56, 1.46), (0.66, 1.38), (0.77, 1.0), (0.9, 0.92), (1.0, 0.74)];
-    let top = |t: f32| {
-        let k = prof.windows(2).find(|w| t <= w[1].0).unwrap_or(&prof[8..10]);
-        let u = ((t - k[0].0) / (k[1].0 - k[0].0)).max(0.0).min(1.0);
-        k[0].1 + (k[1].1 - k[0].1) * u * u * (3.0 - 2.0 * u)
-    };
-    let sg = |v: f32| v.signum() * v.abs().powf(0.6667);
-    let (n, m, y0) = (32usize, 24usize, 0.36f32);
-    let mut q: Vec<Quad> = Vec::new();
-    let pt = |i: usize, j: usize| -> (Vec3, Color) {
-        let t = i as f32 / n as f32;
-        let a = j as f32 / m as f32 * 6.2832;
-        let (c, s) = (sg(a.cos()), sg(a.sin()));
-        let tp = top(t);
-        let w = 0.9 * (1.0 - 0.2 * (2.0 * t - 1.0).abs().powi(3)) * (1.0 - 0.1 * (1.0 - 4.0 * (t - 0.5) * (t - 0.5)).max(0.0) * 0.0);
-        let y = y0 + (tp - y0) * (0.5 + 0.5 * s);
-        let mut x = w * c;
-        if tp > 1.0 { x *= 1.0 - 0.22 * ((y - 0.95) / (tp - 0.95)).max(0.0).min(1.0); }
-        let z = (t - 0.5) * 4.5;
-        let glass = y > 0.98 && t > 0.2 && t < 0.8 && (s < 0.8 || t < 0.33 || t > 0.64);
-        let lamp = (t < 0.04 || t > 0.96) && x.abs() > 0.35 && y > 0.55 && y < 0.86;
-        let col = if lamp { if t > 0.5 { 0xFFF4C8 } else { 0xE01818 } } else if s < -0.6 { 0x151515 } else if glass { 0x1C2630 } else { body };
-        let shade = 0.62 + 0.38 * (0.5 + 0.5 * s).powf(0.8) + 0.12 * c.abs();
-        (vec3(x, y, z), rgb(col, shade.min(1.15)))
-    };
-    for i in 0..n { for j in 0..m {
-        let (a, b, c, d) = (pt(i, j), pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1));
-        q.push(([a.0, b.0, c.0, d.0], [a.1, b.1, c.1, d.1]));
-    } }
-    for (i, zc) in [(0usize, -2.25f32), (n, 2.25)] {
-        let mid = vec3(0.0, (y0 + top(i as f32 / n as f32)) * 0.5, zc);
-        for j in 0..m {
-            let (a, b) = (pt(i, j), pt(i, j + 1));
-            q.push(([mid, a.0, b.0, mid], [a.1, a.1, b.1, a.1]));
-        }
-    }
-    // колёса: шина и диск
-    for (x, z) in [(-0.8f32, -1.45f32), (0.8, -1.45), (-0.8, 1.45), (0.8, 1.45)] {
-        let out = if x > 0.0 { 1.0 } else { -1.0 };
-        let ring = |k: usize, dx: f32, r: f32| { let a = k as f32 / 14.0 * 6.2832; vec3(x + dx * out, 0.34 + a.sin() * r, z + a.cos() * r) };
-        let tire = rgb(0x0E0E0E, 1.0);
-        for k in 0..14 {
-            q.push(([ring(k, -0.13, 0.34), ring(k + 1, -0.13, 0.34), ring(k + 1, 0.13, 0.34), ring(k, 0.13, 0.34)], [tire; 4]));
-            q.push(([vec3(x + 0.13 * out, 0.34, z), ring(k, 0.13, 0.22), ring(k + 1, 0.13, 0.22), vec3(x + 0.13 * out, 0.34, z)], [rgb(0xB8BCC2, 1.0); 4]));
-            q.push(([ring(k, 0.13, 0.34), ring(k + 1, 0.13, 0.34), ring(k + 1, 0.13, 0.22), ring(k, 0.13, 0.22)], [rgb(0x2A2A2A, 1.0); 4]));
-        }
-    }
-    q
+struct Draw { v: Vec<Vertex>, i: Vec<u16>, tex: Option<Texture2D>, kind: u8 }
+pub struct CarModel { draws: Vec<Draw>, wheels: [Vec3; 4] }
+
+struct Rd<'a> { b: &'a [u8], o: usize }
+impl<'a> Rd<'a> {
+    fn bytes(&mut self, n: usize) -> &'a [u8] { let s = &self.b[self.o..self.o + n]; self.o += n; s }
+    fn u8(&mut self) -> u8 { self.bytes(1)[0] }
+    fn i16(&mut self) -> i16 { let b = self.bytes(2); i16::from_le_bytes([b[0], b[1]]) }
+    fn u16(&mut self) -> u16 { self.i16() as u16 }
+    fn u32(&mut self) -> u32 { let b = self.bytes(4); u32::from_le_bytes([b[0], b[1], b[2], b[3]]) }
+    fn f32(&mut self) -> f32 { f32::from_bits(self.u32()) }
 }
 
+impl CarModel {
+    // paint: цвет кузова 0xRRGGBB
+    pub fn load(paint: u32) -> CarModel {
+        let mut r = Rd { b: include_bytes!("car.bin"), o: 0 };
+        let nt = r.u8();
+        let mut texs = Vec::new();
+        for _ in 0..nt {
+            let n = r.u32() as usize;
+            let t = Texture2D::from_file_with_format(r.bytes(n), None);
+            t.set_filter(FilterMode::Linear);
+            texs.push(t);
+        }
+        r.f32(); r.f32(); r.f32(); r.f32();
+        let mut wheels = [Vec3::ZERO; 4];
+        for w in wheels.iter_mut() { *w = vec3(r.f32(), r.f32(), r.f32()); }
+        let base = |c: u32, s: u32| ((c >> s) & 255) as f32 / 255.0;
+        let nd = r.u32();
+        let mut draws = Vec::new();
+        for _ in 0..nd {
+            let kind = r.u8();
+            let tex = r.i16();
+            let is_paint = r.u8() == 1;
+            let col = [r.u8(), r.u8(), r.u8(), r.u8()];
+            let (nv, ni) = (r.u32() as usize, r.u32() as usize);
+            let c = if is_paint { [base(paint, 16), base(paint, 8), base(paint, 0)] }
+                else { [col[0] as f32 / 255.0, col[1] as f32 / 255.0, col[2] as f32 / 255.0] };
+            let mut v = Vec::with_capacity(nv);
+            for _ in 0..nv {
+                let p = vec3(r.i16() as f32 / 4000.0, r.i16() as f32 / 4000.0, r.i16() as f32 / 4000.0);
+                let uv = vec2(r.i16() as f32 / 2048.0, r.i16() as f32 / 2048.0);
+                let s = r.i16() as f32 / 200.0;
+                v.push(Vertex::new2(p, uv, Color::new(c[0] * s, c[1] * s, c[2] * s, col[3] as f32 / 255.0)));
+            }
+            let i = (0..ni * 3).map(|_| r.u16()).collect();
+            draws.push(Draw { v, i, tex: if tex >= 0 { Some(texs[tex as usize].clone()) } else { None }, kind });
+        }
+        CarModel { draws, wheels }
+    }
 
-// Дальше сюда: загрузчик .obj/.glb и NPC-трафик (waypoint-сети по дорогам, светофоры, остановки).
+    // at: низ машины на земле, yaw: курс, spin: вращение колёс, steer: поворот передних колёс
+    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, k: f32) {
+        let rot = Vec2::from_angle(-yaw);
+        let place = |p: Vec3| { let r = rot.rotate(vec2(p.x, p.z)); (at + vec3(r.x, p.y, r.y)) * k };
+        let (sc, ss) = (spin.cos(), spin.sin());
+        let (tc, ts) = (steer.cos(), steer.sin());
+        for pass in 0..2u8 {
+            for d in &self.draws {
+                if (d.kind == 1) != (pass == 1) { continue; }
+                let n = if d.kind == 2 { 4 } else { 1 };
+                for w in 0..n {
+                    let mut vs = d.v.clone();
+                    for v in vs.iter_mut() {
+                        let mut p = v.position;
+                        if d.kind == 2 {
+                            if self.wheels[w].x > 0.0 { p.x = -p.x; p.z = -p.z; }
+                            p = vec3(p.x, p.y * sc - p.z * ss, p.y * ss + p.z * sc);
+                            if w == 0 || w == 3 { p = vec3(p.x * tc + p.z * ts, p.y, -p.x * ts + p.z * tc); }
+                            p += self.wheels[w];
+                        }
+                        v.position = place(p);
+                    }
+                    draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: d.tex.clone() });
+                }
+            }
+        }
+    }
+}
