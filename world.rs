@@ -215,6 +215,31 @@ impl Map {
             let _ = i;
         }
         for s in &streets { let (w, col) = if s.1 == 6 { (7.0, 0x8B6B45) } else { (10.0, 0x4A4D52) }; m.road(s.0.clone(), w, col); }
+        // соединяем концы дорог с ближайшей другой дорогой
+        let mut links: Vec<(Vec<Vec2>, f32, u32)> = Vec::new();
+        for (ri, rd) in m.roads.iter().enumerate() {
+            if rd.pts.len() < 2 || (rd.w > 20.0 && rd.pts[0].distance(*rd.pts.last().unwrap()) < 5.0) { continue; }
+            let limit = if rd.col == 0x8B6B45 { 1300.0 } else { 450.0 };
+            for e in [rd.pts[0], *rd.pts.last().unwrap()] {
+                let (mut best, mut at) = (limit, None);
+                for (rj, o) in m.roads.iter().enumerate() {
+                    if rj == ri { continue; }
+                    for sg in o.pts.windows(2) {
+                        let d = sg[1] - sg[0];
+                        let q = sg[0] + d * ((e - sg[0]).dot(d) / d.length_squared().max(0.01)).max(0.0).min(1.0);
+                        if e.distance(q) < best { best = e.distance(q); at = Some(q); }
+                    }
+                }
+                if let Some(q) = at {
+                    if best > 4.0 {
+                        let n = (q - e).normalize();
+                        let mid = (e + q) * 0.5 + vec2(-n.y, n.x) * r.f(-0.15, 0.15) * best;
+                        links.push((spline(&[(e.x, e.y), (mid.x, mid.y), (q.x, q.y)]), rd.w.min(12.0).max(7.0), rd.col));
+                    }
+                }
+            }
+        }
+        for l in links { m.road(l.0, l.1, l.2); }
         // дома вдоль улиц: у каждого стиля свои размеры и цвета
         for (pts, style) in &streets {
             // шаг, отступ, ширина, глубина, высота
@@ -310,7 +335,11 @@ impl Builder {
     }
 }
 
-fn road_y(m: &Map, p: Vec2) -> f32 { if m.water_dist(p) < 20.0 { 3.5 } else { m.height(p) + 0.35 } }
+fn road_y(m: &Map, p: Vec2) -> f32 {
+    let lift = 3.5 * ((40.0 - m.water_dist(p)) / 30.0).max(0.0).min(1.0);
+    m.height(p) + 0.1 + lift
+}
+fn carve(m: &Map, p: Vec2) -> f32 { 1.5 * ((13.0 - Map::near(&m.segs, p)) / 10.0).max(0.0).min(1.0) }
 
 fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
     let o = vec2(k.0 as f32, k.1 as f32) * CH;
@@ -318,7 +347,7 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
     const N: usize = 24;
     let g: Vec<(Vec3, Color)> = (0..(N + 1) * (N + 1)).map(|i| {
         let p = o + vec2((i % (N + 1)) as f32, (i / (N + 1)) as f32) * (CH / N as f32);
-        let y = if m.water_dist(p) < 0.0 { -1.5 } else { m.height(p) };
+        let y = if m.water_dist(p) < 0.0 { -1.5 } else { m.height(p) - carve(m, p) };
         (vec3(p.x, y, p.y), rgb(m.color(p), 0.9 + 0.2 * noise(p, 23.0)))
     }).collect();
     for z in 0..N { for x in 0..N {
@@ -338,7 +367,7 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
             b.quad([at(s[0] + n, y0), at(s[1] + n, y1), at(s[1] - n, y1), at(s[0] - n, y0)], [rgb(road.col, 1.0); 4]);
             if road.w > 20.0 && road.w < 30.0 {
                 let e = vec2(-t.y, t.x) * 0.3;
-                b.quad([at(s[0] + e, y0 + 0.2), at(mid + e, (y0 + y1) / 2.0 + 0.2), at(mid - e, (y0 + y1) / 2.0 + 0.2), at(s[0] - e, y0 + 0.2)], [rgb(0xE8E8E8, 1.0); 4]);
+                b.quad([at(s[0] + e, y0 + 0.3), at(mid + e, (y0 + y1) / 2.0 + 0.3), at(mid - e, (y0 + y1) / 2.0 + 0.3), at(s[0] - e, y0 + 0.3)], [rgb(0xE8E8E8, 1.0); 4]);
             }
             if m.water_dist(mid) < 0.0 {
                 for side in [n, -n] { b.boxy(at(mid + side, (y0 + y1) / 2.0 - 6.0), t.y.atan2(t.x), 2.0, 7.5, 1.0, 0xB0B0B0, 1.0); }
