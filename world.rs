@@ -703,7 +703,11 @@ impl World {
         for road in &self.m.roads {
             if z < 0.08 && road.w < 15.0 { continue; }
             for s in road.pts.windows(2) {
-                if !seen(s[0]) { continue; }
+                // Проверяем весь отрезок, а не только его начало: иначе
+                // дорога пропадает на мини-карте, если сегмент входит в окно.
+                let lo = s[0].min(s[1]) - Vec2::splat(road.w + 100.0);
+                let hi = s[0].max(s[1]) + Vec2::splat(road.w + 100.0);
+                if hi.cmplt(view.0).any() || lo.cmpgt(view.1).any() { continue; }
                 let (a, b) = (at(s[0]), at(s[1]));
                 let line = if let Some(r) = clip { clip_map_line(a, b, r) } else { Some((a, b)) };
                 if let Some((a, b)) = line {
@@ -810,28 +814,36 @@ impl World {
         let slope = ((ground_h(self.pos + dir * sample) - ground_h(self.pos - dir * sample)) / (2.0 * sample)).atan();
         let engine_accel = ENGINE_FORCE_N / MASS_KG;
         let brake_accel = BRAKE_FORCE_N / MASS_KG;
-        let mut accel = -9.81 * slope.sin() * self.speed.signum();
+        let mut accel = -9.81 * slope.sin();
+        // Педаль газа: если машина едет назад, сначала плавно гасим задний ход.
         if gas_on {
-            accel += if self.speed < -0.5 { brake_accel * 0.72 } else { engine_accel };
+            accel += if self.speed < -0.25 { brake_accel * 0.75 } else { engine_accel };
         }
+        // Тормоз: замедление вперёд, а после остановки — движение задним ходом.
         if brake_on {
-            if self.speed.abs() > 0.25 { accel -= brake_accel * self.speed.signum(); }
-            else { accel = 0.0; self.speed = 0.0; }
+            if self.speed > 0.35 {
+                accel -= brake_accel;
+            } else {
+                accel -= 2.2;
+            }
         }
-        // Аэродинамика и сопротивление качению.
-        accel -= 0.012 * self.speed * self.speed.abs() / MASS_KG * 100.0;
-        accel -= 0.018 * 9.81 * self.speed.signum();
-        self.speed = (self.speed + accel * dt).clamp(-8.0, 42.0);
+        // Сопротивления направлены против текущего движения.
+        accel -= 0.010 * self.speed * self.speed.abs() / MASS_KG * 100.0;
+        if self.speed.abs() > 0.08 { accel -= 0.12 * self.speed.signum(); }
+        self.speed = (self.speed + accel * dt).clamp(-5.5, 38.0);
+        if !gas_on && !brake_on && self.speed.abs() < 0.12 { self.speed = 0.0; }
 
-        // Руль работает как угол поворота передних колёс; на скорости
-        // чувствительность и сцепление постепенно ограничиваются.
-        let steer_target = turn * 0.30;
-        self.steer_angle += (steer_target - self.steer_angle) * (dt * 3.2).min(1.0);
-        let grip = if Map::near(&self.m.segs, self.pos) < 1.0 { 1.0 } else { 0.58 };
-        let yaw_rate = self.speed / WHEEL_BASE * self.steer_angle.tan() * grip * 0.78;
+        // Прогрессивное рулевое управление: меньше угол колёс на скорости,
+        // мягкое нарастание и ограничение угловой скорости кузова.
+        let speed_k = (1.0 - self.speed.abs() / 42.0).clamp(0.0, 1.0);
+        let max_steer = 0.105 + 0.085 * speed_k;
+        let steer_target = turn * max_steer;
+        self.steer_angle += (steer_target - self.steer_angle) * (dt * 4.5).min(1.0);
+        let grip = if Map::near(&self.m.segs, self.pos) < 1.0 { 0.92 } else { 0.52 };
+        let yaw_rate = (self.speed / WHEEL_BASE * self.steer_angle.tan() * grip * 0.58).clamp(-0.75, 0.75);
         self.angle += yaw_rate * dt;
         self.spin += self.speed * dt / (0.31 * CAR_SCALE);
-        self.steer += (turn * 0.45 - self.steer) * (dt * 8.0).min(1.0);
+        self.steer += (turn * 0.22 - self.steer) * (dt * 4.5).min(1.0);
         let dir = vec2(self.angle.sin(), self.angle.cos());
         let next = self.pos + dir * self.speed * dt;
         let (i, j) = cell(next, 96.0);
@@ -865,8 +877,9 @@ impl World {
         let pitch_k = (dt * if self.speed.abs() > 1.0 { 7.0 } else { 4.0 }).min(1.0);
         self.pitch += (target_pitch - self.pitch) * pitch_k;
         let lateral_accel = self.speed * self.speed / WHEEL_BASE * self.steer_angle.tan();
-        let target_roll = (-lateral_accel / 9.81 * 0.035).clamp(-0.045, 0.045);
-        self.roll += (target_roll - self.roll) * (dt * 2.2).min(1.0);
+        // Небольшой крен кузова вместо резкого заваливания на бок.
+        let target_roll = (-lateral_accel / 9.81 * 0.010).clamp(-0.012, 0.012);
+        self.roll += (target_roll - self.roll) * (dt * 3.0).min(1.0);
         let car = vec3(self.pos.x, y, self.pos.y);
         let ca = self.angle + self.cam_yaw;
         let dist = 10.5 + if st.cam_zoom { self.speed.abs() * 0.15 } else { 0.0 };
@@ -932,6 +945,21 @@ impl World {
             draw_mesh(&Mesh { vertices: v, indices: idx, texture: None });
         }
         self.car.draw(car, self.angle, self.spin, self.steer, self.pitch, self.roll, K, CAR_SCALE, if st.refl == 1 { Some(vec3(cp.x, cy, cp.z)) } else { None });
+        // Задние стоп-сигналы: красный свет включается при торможении
+        // и при включённом заднем ходе.
+        let brake_lamps = brake_on || (self.speed < -0.15);
+        let lamp_dir = vec2(self.angle.sin(), self.angle.cos());
+        let lamp_side = vec2(lamp_dir.y, -lamp_dir.x);
+        let lamp_back = self.pos - lamp_dir * 1.72;
+        let lamp_y = y + 0.78;
+        let lamp_color = if brake_lamps { Color::new(1.0, 0.015, 0.01, 1.0) } else { Color::new(0.28, 0.012, 0.012, 1.0) };
+        for side in [-1.0f32, 1.0] {
+            let lp = vec3(lamp_back.x + lamp_side.x * 0.62 * side, lamp_y, lamp_back.y + lamp_side.y * 0.62 * side);
+            draw_cube(lp * K, vec3(0.24, 0.12, 0.08) * K, lamp_color);
+            if brake_lamps {
+                draw_sphere(lp * K, 0.10 * K, None, Color::new(1.0, 0.02, 0.01, 0.22));
+            }
+        }
         // эффекты: пыль из-под колёс, на высоком качестве ещё дождь
         let maxp = [0usize, 24, 60][st.fx.min(2)];
         self.puff_t += dt;
