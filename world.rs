@@ -428,7 +428,20 @@ impl Map {
 }
 
 pub(crate) fn rgb(c: u32, k: f32) -> Color {
-    Color::new(((c >> 16) & 255) as f32 / 255.0 * k, ((c >> 8) & 255) as f32 / 255.0 * k, (c & 255) as f32 / 255.0 * k, 1.0)
+    // Мягкая цветокоррекция игрового мира: немного больше насыщенности и
+    // яркости, без простого пересвета всех каналов до белого.
+    let r = ((c >> 16) & 255) as f32 / 255.0;
+    let g = ((c >> 8) & 255) as f32 / 255.0;
+    let b = (c & 255) as f32 / 255.0;
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let sat = 1.18;
+    let lift = 1.035;
+    Color::new(
+        (luma + (r - luma) * sat) * k * lift,
+        (luma + (g - luma) * sat) * k * lift,
+        (luma + (b - luma) * sat) * k * lift,
+        1.0,
+    )
 }
 #[derive(Default)]
 struct Builder { done: Vec<Mesh>, v: Vec<Vertex>, i: Vec<u16> }
@@ -947,7 +960,7 @@ impl World {
             Color::new(0.18 + 0.48 * cycle, 0.25 + 0.45 * cycle, 0.42 + 0.38 * cycle, 1.0)
         } else {
             // Brighter saturated daytime sky with a cooler twilight floor.
-            Color::new(0.12 + 0.27 * cycle, 0.34 + 0.43 * cycle, 0.66 + 0.31 * cycle, 1.0)
+            Color::new(0.16 + 0.30 * cycle, 0.40 + 0.45 * cycle, 0.72 + 0.27 * cycle, 1.0)
         };
         clear_background(sky);
         // Camera-centred sky dome: a real vertical colour gradient instead of
@@ -1052,7 +1065,7 @@ impl World {
             draw_sphere((p + vec3(0.0, 5.0, 0.42)) * K, 0.32 * K, None, col);
             draw_sphere((p + vec3(0.0, 5.0, 0.42)) * K, 0.52 * K, None, Color::new(col.r, col.g, col.b, 0.12));
         }
-        if st.shadow == 1 { self.car.draw_shadow(car, self.angle, K, CAR_SCALE); } else {
+        if st.shadow >= 1 { self.car.draw_shadow(car, self.angle, K, CAR_SCALE, st.shadow); } else {
             // оптимизированная тень: тёмное пятно под машиной
             let rot = Vec2::from_angle(-self.angle);
             let shade = Color::new(0.0, 0.0, 0.0, 0.35);
@@ -1065,7 +1078,7 @@ impl World {
             let idx: Vec<u16> = (1..=16).flat_map(|a| [0, a as u16, a as u16 + 1]).collect();
             draw_mesh(&Mesh { vertices: v, indices: idx, texture: None });
         }
-        self.car.draw(car, self.angle, self.spin, self.steer, self.pitch, self.roll, K, CAR_SCALE, if st.refl == 1 { Some(vec3(cp.x, cy, cp.z)) } else { None });
+        self.car.draw(car, self.angle, self.spin, self.steer, self.pitch, self.roll, K, CAR_SCALE, if st.refl >= 1 { Some(vec3(cp.x, cy, cp.z)) } else { None });
         // Задние стоп-сигналы: красный свет включается при торможении
         // и при включённом заднем ходе.
         let brake_lamps = brake_on || (self.speed < -0.15);

@@ -109,16 +109,28 @@ impl CarModel {
         }
     }
 
-    // плоская тень кузова на земле (режим «Ультра»)
-    pub fn draw_shadow(&self, at: Vec3, yaw: f32, k: f32, scale: f32) {
+    // Мягкая контактная тень по силуэту кузова. На высоком качестве
+    // несколько слегка расширенных полупрозрачных слоёв имитируют мягкий край.
+    pub fn draw_shadow(&self, at: Vec3, yaw: f32, k: f32, scale: f32, quality: usize) {
         let rot = Vec2::from_angle(-yaw);
-        for d in self.draws.iter().filter(|d| d.kind == 0) {
-            let vs: Vec<Vertex> = d.v.iter().map(|v| {
-                let p = v.position * scale;
-                let r = rot.rotate(vec2(p.x + p.y * 0.4, p.z + p.y * 0.4));
-                Vertex::new2(vec3(at.x + r.x, at.y + 0.1, at.z + r.y) * k, Vec2::ZERO, Color::new(0.0, 0.0, 0.0, 0.3))
-            }).collect();
-            draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: None });
+        let layers: &[(f32, f32, f32)] = if quality >= 2 {
+            &[(1.10, 0.045, 0.20), (1.06, 0.065, 0.24), (1.025, 0.085, 0.28), (1.0, 0.10, 0.30)]
+        } else {
+            &[(1.045, 0.075, 0.25), (1.0, 0.12, 0.28)]
+        };
+        for &(spread, lift, alpha) in layers {
+            for d in self.draws.iter().filter(|d| d.kind == 0) {
+                let vs: Vec<Vertex> = d.v.iter().map(|v| {
+                    let p = v.position * scale;
+                    let r = rot.rotate(vec2(p.x * spread + p.y * 0.4, p.z * spread + p.y * 0.4));
+                    Vertex::new2(
+                        vec3(at.x + r.x, at.y + lift, at.z + r.y) * k,
+                        Vec2::ZERO,
+                        Color::new(0.018, 0.022, 0.03, alpha),
+                    )
+                }).collect();
+                draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: None });
+            }
         }
     }
 }
@@ -130,14 +142,18 @@ fn shine(base: [f32; 3], shade: f32, n: Vec3, v: Vec3, glass: bool) -> Color {
     let r = n * (2.0 * n.dot(v)) - v;
     let f = 0.04 + 0.96 * (1.0 - nv).powi(5);
     let t = r.y.max(0.0).powf(0.55);
-    let sky = vec3(0.78 - 0.48 * t, 0.85 - 0.35 * t, 0.93 - 0.01 * t);
-    let ground = vec3(0.16, 0.16, 0.18);
-    let g = ((r.y + 0.12) / 0.24).max(0.0).min(1.0);
-    let band = (-(r.y - 0.08).powi(2) / 0.006).exp() * 0.5;
+    let sky = vec3(0.78 - 0.34 * t, 0.88 - 0.27 * t, 1.0 - 0.12 * t);
+    let ground = vec3(0.20, 0.22, 0.19);
+    let g = ((r.y + 0.16) / 0.32).max(0.0).min(1.0);
+    let band = (-(r.y - 0.10).powi(2) / 0.010).exp() * 0.62;
     let env = ground.lerp(sky, g) + Vec3::splat(band);
-    let spec = r.dot(sun).max(0.0).powf(48.0);
-    let diff = 0.55 + 0.45 * n.dot(sun).max(0.0);
-    let (b, refl) = if glass { (vec3(0.04, 0.06, 0.08), 0.12 + 0.8 * f) } else { (vec3(base[0], base[1], base[2]) * shade * diff, 0.07 + 0.85 * f) };
-    let c = b * (1.0 - refl) + env * refl + Vec3::splat(spec * if glass { 0.8 } else { 0.9 });
+    let sun_dot = r.dot(sun).max(0.0);
+    let spec = sun_dot.powf(64.0) * 0.95;
+    let broad = sun_dot.powf(9.0) * 0.12;
+    let diff = 0.62 + 0.38 * n.dot(sun).max(0.0);
+    let (b, refl) = if glass { (vec3(0.035, 0.055, 0.075), 0.18 + 0.78 * f) }
+        else { (vec3(base[0], base[1], base[2]) * shade * diff, 0.12 + 0.82 * f) };
+    let c = b * (1.0 - refl) + env * refl
+        + Vec3::splat(spec * if glass { 0.95 } else { 1.15 } + broad);
     Color::new(c.x.min(1.0), c.y.min(1.0), c.z.min(1.0), if glass { (0.5 + 0.5 * refl).min(1.0) } else { 1.0 })
 }

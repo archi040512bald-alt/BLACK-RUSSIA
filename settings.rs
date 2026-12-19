@@ -23,7 +23,7 @@ pub fn load() -> Settings {
         let v: Vec<f32> = t.split_whitespace().filter_map(|x| x.parse().ok()).collect();
         if v.len() >= 12 {
             s = Settings { volume: v[0].max(0.0).min(1.0), fps: (v[1] as u32).max(30).min(240), cam_h: (v[2] as usize).min(2), cam_zoom: v[3] > 0.5,
-                refl: (v[4] as usize).min(1), shadow: (v[5] as usize).min(1), res: (v[6] as u32).max(30).min(100), aa: v[7] > 0.5,
+                refl: (v[4] as usize).min(2), shadow: (v[5] as usize).min(2), res: (v[6] as u32).max(30).min(100), aa: v[7] > 0.5,
                 water: (v[8] as usize).min(4), fx: (v[9] as usize).min(2), dist: (v[10] as usize).min(2), ctrl: (v[11] as usize).min(3),
                 texture: if v.len() > 12 { (v[12] as usize).min(2) } else { 1 },
                 lighting: if v.len() > 13 { (v[13] as usize).min(2) } else { 1 },
@@ -128,8 +128,8 @@ impl SettingsUi {
                 c.toggle(next(), "Приближение камеры", &mut w.cam_zoom);
             }
             3 => {
-                c.select(next(), "Отражения машин", &mut w.refl, &["Оптимизированные", "Ультра"]);
-                c.select(next(), "Тени", &mut w.shadow, &["Оптимизированные", "Ультра"]);
+                c.select(next(), "Отражения машин", &mut w.refl, &["Выкл", "Улучшенные", "Ультра"]);
+                c.select(next(), "Тени", &mut w.shadow, &["Быстрые", "Мягкие", "Максимальные"]);
                 let mut t = (w.res as f32 - 30.0) / 70.0;
                 c.slider(next(), "Разрешение", &mut t, 0, &|t| format!("{}%", 30 + (t * 70.0).round() as u32));
                 w.res = 30 + (t * 70.0).round() as u32;
