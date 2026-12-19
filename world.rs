@@ -4,7 +4,7 @@ use crate::cars::CarModel;
 use crate::settings::Settings;
 use std::collections::HashMap;
 use macroquad::window::miniquad::{UniformDesc, UniformType};
-use macroquad::texture::RenderTargetParams;
+use macroquad::texture::{render_target_ex, RenderTargetParams};
 
 const CH: f32 = 192.0;
 const HALF: f32 = 4650.0; // ~86 км²
