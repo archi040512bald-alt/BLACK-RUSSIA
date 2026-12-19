@@ -106,7 +106,7 @@ impl CarModel {
                                 (1.0 - (0.10 + underside) * (ao_quality as f32 / 2.0) * (1.0 - lower * 0.45)).max(0.72)
                             };
                             let gi = [0.0, 0.06, 0.12][gi_quality.min(2)];
-                            let col = shine(d.base, d.shade[vi], vec3(nr.x, nl.y, nr.y), view, d.kind == 1, ao, gi);
+                            let col = shine(d.base, d.shade[vi], vec3(nr.x, nl.y, nr.y), view, d.kind == 1, d.paint, ao, gi);
                             *v = Vertex::new2(wp * k, v.uv, col);
                         } else { v.position = wp * k; }
                     }
@@ -121,9 +121,10 @@ impl CarModel {
     pub fn draw_shadow(&self, at: Vec3, yaw: f32, k: f32, scale: f32, quality: usize) {
         let rot = Vec2::from_angle(-yaw);
         let layers: &[(f32, f32, f32)] = if quality >= 2 {
-            &[(1.10, 0.045, 0.20), (1.06, 0.065, 0.24), (1.025, 0.085, 0.28), (1.0, 0.10, 0.30)]
+            &[(1.13, 0.035, 0.10), (1.09, 0.045, 0.13), (1.055, 0.055, 0.17),
+              (1.025, 0.065, 0.22), (1.0, 0.075, 0.28)]
         } else {
-            &[(1.045, 0.075, 0.25), (1.0, 0.12, 0.28)]
+            &[(1.07, 0.055, 0.13), (1.035, 0.065, 0.20), (1.0, 0.075, 0.26)]
         };
         for &(spread, lift, alpha) in layers {
             for d in self.draws.iter().filter(|d| d.kind == 0) {
@@ -143,24 +144,36 @@ impl CarModel {
 }
 
 // освещение лака и стекла: отражение неба и земли по углу обзора (Френель), блик солнца
-fn shine(base: [f32; 3], shade: f32, n: Vec3, v: Vec3, glass: bool, ao: f32, gi: f32) -> Color {
-    let sun = vec3(0.4, 0.75, 0.5).normalize();
+fn shine(base: [f32; 3], shade: f32, n: Vec3, v: Vec3, glass: bool, paint: bool, ao: f32, gi: f32) -> Color {
+    let sun = vec3(-0.42, 0.82, 0.38).normalize();
     let nv = n.dot(v).max(0.0);
     let r = n * (2.0 * n.dot(v)) - v;
-    let f = 0.04 + 0.96 * (1.0 - nv).powi(5);
-    let t = r.y.max(0.0).powf(0.55);
-    let sky = vec3(0.78 - 0.34 * t, 0.88 - 0.27 * t, 1.0 - 0.12 * t);
-    let ground = vec3(0.24, 0.27, 0.22);
-    let g = ((r.y + 0.16) / 0.32).max(0.0).min(1.0);
-    let band = (-(r.y - 0.10).powi(2) / 0.010).exp() * 0.62;
-    let env = ground.lerp(sky, g) + Vec3::splat(band) + vec3(0.10, 0.12, 0.09) * gi;
+    // Fresnel reflection with a stronger dielectric clear-coat on painted panels.
+    let f0 = if paint { 0.075 } else if glass { 0.055 } else { 0.04 };
+    let fresnel = f0 + (1.0 - f0) * (1.0 - nv).powi(5);
+    let horizon = (1.0 - r.y.abs()).clamp(0.0, 1.0);
+    let sky_mix = ((r.y + 0.18) / 0.48).clamp(0.0, 1.0);
+    let sky = vec3(0.34, 0.63, 0.91);
+    let ground = vec3(0.19, 0.21, 0.18);
+    let env = ground.lerp(sky, sky_mix)
+        + vec3(0.18, 0.22, 0.27) * horizon.powf(2.0)
+        + vec3(0.10, 0.12, 0.15) * gi;
     let sun_dot = r.dot(sun).max(0.0);
-    let spec = sun_dot.powf(64.0) * 0.95;
-    let broad = sun_dot.powf(9.0) * 0.12;
-    let diff = 0.62 + 0.38 * n.dot(sun).max(0.0);
-    let (b, refl) = if glass { (vec3(0.035, 0.055, 0.075), 0.18 + 0.78 * f) }
-        else { (vec3(base[0], base[1], base[2]) * shade * diff, 0.12 + 0.82 * f) };
-    let c = (b * (1.0 - refl) + env * refl) * ao
-        + Vec3::splat(spec * if glass { 0.95 } else { 1.15 } + broad);
-    Color::new(c.x.min(1.0), c.y.min(1.0), c.z.min(1.0), if glass { (0.5 + 0.5 * refl).min(1.0) } else { 1.0 })
+    let tight = sun_dot.powf(if paint { 96.0 } else { 52.0 });
+    let wide = sun_dot.powf(12.0);
+    let diffuse = 0.58 + 0.42 * n.dot(sun).max(0.0);
+    let base_color = if glass {
+        vec3(0.018, 0.032, 0.052)
+    } else {
+        vec3(base[0], base[1], base[2]) * shade * diffuse
+    };
+    let reflection = if glass { 0.34 + 0.52 * fresnel } else if paint { 0.22 + 0.62 * fresnel } else { 0.10 + 0.45 * fresnel };
+    let clearcoat = if paint { tight * 1.35 + wide * 0.10 } else { tight * 0.65 + wide * 0.06 };
+    let mut c = base_color.lerp(env, reflection) * ao
+        + Vec3::splat(clearcoat)
+        + vec3(0.018, 0.024, 0.032) * gi;
+    // Keep highlights from clipping to flat white on mobile displays.
+    c = vec3(c.x / (1.0 + c.x * 0.12), c.y / (1.0 + c.y * 0.12), c.z / (1.0 + c.z * 0.12));
+    Color::new(c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0),
+        if glass { (0.56 + 0.38 * fresnel).min(1.0) } else { 1.0 })
 }

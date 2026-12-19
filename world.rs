@@ -524,11 +524,20 @@ fn build(m: &Map, k: (i32, i32), st: &Settings) -> Vec<Mesh> {
         } else { 0.0 };
         let slope_x = m.height(p + vec2(8.0, 0.0)) - m.height(p - vec2(8.0, 0.0));
         let slope_z = m.height(p + vec2(0.0, 8.0)) - m.height(p - vec2(0.0, 8.0));
-        let directional = if st.lighting == 0 { 0.98 } else {
-            (0.96 + (-slope_x * 0.012 + slope_z * 0.009)).clamp(0.78, 1.18)
+        // Per-vertex directional + hemispheric lighting. Unlike the old
+        // height-gradient multiplier this uses a normalized surface normal,
+        // so hills and road shoulders receive coherent light and shade.
+        let normal = vec3(-slope_x / 16.0, 1.0, -slope_z / 16.0).normalize_or_zero();
+        let sun_dir = vec3(-0.42, 0.82, 0.38).normalize();
+        let diffuse = normal.dot(sun_dir).max(0.0);
+        let sky_fill = (normal.y * 0.5 + 0.5).clamp(0.0, 1.0);
+        let directional = match st.lighting {
+            0 => 0.98,
+            1 => 0.56 + diffuse * 0.34 + sky_fill * 0.10,
+            _ => 0.48 + diffuse * 0.42 + sky_fill * 0.16,
         };
-        let detail = (0.84 + 0.22 * coarse + fine) * directional;
-        (vec3(p.x, y, p.y), rgb(m.color(p), detail.clamp(0.72, 1.25)))
+        let detail = (directional + (coarse - 0.5) * 0.12 + fine).clamp(0.58, 1.24);
+        (vec3(p.x, y, p.y), rgb(m.color(p), detail))
     }).collect();
     for z in 0..N { for x in 0..N {
         let i = z * (N + 1) + x;
