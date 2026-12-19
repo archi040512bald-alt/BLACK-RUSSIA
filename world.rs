@@ -368,6 +368,16 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
             let (y0, y1) = (road_y(m, s[0]), road_y(m, s[1]));
             let at = |p: Vec2, y: f32| vec3(p.x, y, p.y);
             b.quad([at(s[0] + n, y0), at(s[1] + n, y1), at(s[1] - n, y1), at(s[0] - n, y0)], [rgb(road.col, 1.0); 4]);
+            if road.w >= 20.0 {
+                let mark = vec2(-t.y, t.x) * 0.22;
+                let len = s[0].distance(s[1]);
+                if len > 8.0 {
+                    let a = s[0] + t * (len * 0.2);
+                    let z = s[0] + t * (len * 0.48);
+                    b.quad([at(a + mark, road_y(m, a) + 0.22), at(z + mark, road_y(m, z) + 0.22),
+                            at(z - mark, road_y(m, z) + 0.22), at(a - mark, road_y(m, a) + 0.22)], [rgb(0xE9E7D9, 0.88); 4]);
+                }
+            }
             if road.w > 20.0 && road.w < 30.0 {
                 let e = vec2(-t.y, t.x) * 0.3;
                 b.quad([at(s[0] + e, y0 + 0.3), at(mid + e, (y0 + y1) / 2.0 + 0.3), at(mid - e, (y0 + y1) / 2.0 + 0.3), at(s[0] - e, y0 + 0.3)], [rgb(0xE8E8E8, 1.0); 4]);
@@ -382,8 +392,40 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
             for h in v {
                 let c = vec3(h.p.x, m.height(h.p), h.p.y);
                 b.boxy(c, h.ang, h.w, h.h, h.d, h.col, 1.0);
-                if h.roof { b.boxy(c + vec3(0.0, h.h, 0.0), h.ang, h.w * 1.1, h.d * 0.45, h.d * 1.1, 0x5B2F2A, 0.05); }
-                else if h.h > 8.0 && h.d > 8.0 {
+                // Architectural detailing: illuminated window grids, facade bands and roof caps.
+                if h.h > 7.0 && h.w > 10.0 && h.d > 7.0 {
+                    let a = Vec2::from_angle(h.ang);
+                    let facade = |x: f32, z: f32, y: f32| {
+                        let q = a.rotate(vec2(x, z));
+                        vec3(h.p.x + q.x, m.height(h.p) + y, h.p.y + q.y)
+                    };
+                    let rows = ((h.h / 5.0).floor() as i32).max(1).min(9);
+                    let cols = ((h.w / 4.5).floor() as i32).max(2).min(8);
+                    let pane = if hash(h.p.x as i32, h.p.y as i32) > 0.48 { 0x91B9D2 } else { 0xE5C98B };
+                    for side in [-1.0f32, 1.0] {
+                        for row in 0..rows {
+                            for col in 0..cols {
+                                let x = -h.w * 0.5 + (col as f32 + 0.5) * h.w / cols as f32;
+                                let y = 2.2 + (row as f32 + 0.5) * (h.h - 3.0) / rows as f32;
+                                let z = side * (h.d * 0.5 + 0.035);
+                                let q = [facade(x - 0.65, z, y - 0.9), facade(x + 0.65, z, y - 0.9),
+                                         facade(x + 0.65, z, y + 0.9), facade(x - 0.65, z, y + 0.9)];
+                                let glow = if hash(col + row * 17, h.p.x as i32 + h.p.y as i32) > 0.43 { 1.0 } else { 0.42 };
+                                b.quad(q, [rgb(pane, glow); 4]);
+                            }
+                        }
+                    }
+                    // Subtle horizontal concrete bands give larger buildings a more believable scale.
+                    for f in [0.02, 0.98] {
+                        let y = h.h * f;
+                        let z = h.d * 0.5 + 0.06;
+                        b.quad([facade(-h.w * 0.5, z, y), facade(h.w * 0.5, z, y),
+                                facade(h.w * 0.5, z + 0.08, y + 0.18), facade(-h.w * 0.5, z + 0.08, y + 0.18)], [rgb(0xD5DCE4, 0.62); 4]);
+                    }
+                }
+                if h.roof {
+                    b.boxy(c + vec3(0.0, h.h, 0.0), h.ang, h.w * 1.1, if h.h > 20.0 && h.w > 12.0 { 1.2 } else { 0.6 }, h.d * 1.1, 0x596574, 0.92);
+                } else if h.h > 8.0 && h.d > 8.0 {
                     for f in [0.3, 0.65] { b.boxy(c + vec3(0.0, h.h * f, 0.0), h.ang, h.w + 0.3, 1.6, h.d + 0.3, 0x33414F, 1.0); }
                 }
             }
@@ -398,10 +440,21 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
         let c = vec3(p.x, m.height(p), p.y);
         let s = r.f(0.6, 1.4);
         if p.y + (noise(p, 1100.0) - 0.5) * 2600.0 < -900.0 || r.f(0.0, 1.0) > 0.6 {
-            b.boxy(c, r.f(0.0, 3.0), 5.5 * s, 13.0 * s, 5.5 * s, 0x2F5A36, 0.0);
+            // Layered conifer silhouette instead of a single low-poly spike.
+            let a = r.f(0.0, 3.0);
+            b.boxy(c, a, 0.8 * s, 4.0 * s, 0.8 * s, 0x66513A, 1.0);
+            for layer in 0..3 {
+                let f = layer as f32;
+                b.boxy(c + vec3(0.0, (3.0 + f * 2.8) * s, 0.0), a,
+                    (7.0 - f * 1.45) * s, (7.0 - f * 0.6) * s, (7.0 - f * 1.45) * s,
+                    [0x244D32, 0x2E613A, 0x3B7044][layer], 0.18);
+            }
         } else {
-            b.boxy(c, 0.0, 0.7, 5.0 * s, 0.7, 0xE4E0D8, 1.0);
-            b.boxy(c + vec3(0.0, 4.0 * s, 0.0), r.f(0.0, 3.0), 5.0 * s, 6.0 * s, 5.0 * s, if p.y > 2200.0 { 0xC9962C } else { 0x5E8F3C }, 0.35);
+            b.boxy(c, 0.0, 0.9 * s, 5.5 * s, 0.9 * s, 0x76553A, 1.0);
+            let leaf = if p.y > 2200.0 { 0xC9962C } else { 0x477D45 };
+            b.boxy(c + vec3(0.0, 4.0 * s, 0.0), r.f(0.0, 3.0), 5.8 * s, 4.8 * s, 5.8 * s, leaf, 0.48);
+            b.boxy(c + vec3(-1.4 * s, 5.5 * s, 0.7 * s), r.f(0.0, 3.0), 3.8 * s, 3.5 * s, 4.0 * s, leaf, 0.55);
+            b.boxy(c + vec3(1.3 * s, 5.1 * s, -0.8 * s), r.f(0.0, 3.0), 3.6 * s, 3.7 * s, 3.8 * s, leaf, 0.55);
         }
     }
     b.flush();
@@ -584,7 +637,9 @@ impl World {
         let cp = car + off + vec3(0.0, 1.2, 0.0);
         let cy = cp.y.max(self.m.height(vec2(cp.x, cp.z)) + 1.0);
         set_camera(&Camera3D { position: vec3(cp.x, cy, cp.z) * K, target: (car + vec3(0.0, 1.5, 0.0)) * K, up: vec3(0.0, 1.0, 0.0), render_target: rt.clone(), ..Default::default() });
-        clear_background(SKY);
+        let cycle = (get_time() as f32 * 0.018).sin() * 0.5 + 0.5;
+        let sky = Color::new(0.18 + 0.48 * cycle, 0.25 + 0.45 * cycle, 0.42 + 0.38 * cycle, 1.0);
+        clear_background(sky);
         let look = vec2(-off.x, -off.z).normalize_or_zero();
         for (k, meshes) in &self.chunks {
             let mid = vec2(k.0 as f32 + 0.5, k.1 as f32 + 0.5) * CH;
@@ -604,8 +659,11 @@ impl World {
                     if ix.rem_euclid(stride) != 0 || iz.rem_euclid(stride) != 0 { continue; }
                     let (sz, x0, z0) = (6.0 * stride as f32, ix as f32 * 6.0, iz as f32 * 6.0);
                     let sh = 0.5 + 0.5 * (tm * 1.2 + x0 * 0.03 + z0 * 0.04).sin();
-                    let mut col = Color::new(0.16 + 0.06 * sh, 0.36 + 0.08 * sh, 0.58 + 0.08 * sh, 0.85);
-                    if st.water == 4 && hash(ix, iz ^ (tm * 2.0) as i32) > 0.94 { col = Color::new(0.85, 0.93, 1.0, 0.9); }
+                    let ripple = (tm * 1.8 + x0 * 0.045 + z0 * 0.032).sin().abs();
+                    let mut col = Color::new(0.055 + 0.09 * sh, 0.19 + 0.16 * sh, 0.34 + 0.25 * sh, 0.94);
+                    if ripple > 0.94 || (st.water == 4 && hash(ix, iz ^ (tm * 2.0) as i32) > 0.90) {
+                        col = Color::new(0.62, 0.78, 0.91, 0.96);
+                    }
                     let q = |x: f32, z: f32| vec3(x, -1.1 + wave(x, z), z);
                     wb.quad([q(x0, z0), q(x0 + sz, z0), q(x0 + sz, z0 + sz), q(x0, z0 + sz)], [col; 4]);
                 }
@@ -618,8 +676,10 @@ impl World {
         for l in self.m.lights.iter().filter(|l| l.distance(self.pos) < 250.0) {
             let p = *l + vec2(7.0, 7.0);
             let p = vec3(p.x, self.m.height(p), p.y);
-            draw_cube((p + vec3(0.0, 2.0, 0.0)) * K, vec3(0.3, 4.0, 0.3) * K, None, DARKGRAY);
-            draw_cube((p + vec3(0.0, 4.6, 0.0)) * K, vec3(0.8, 1.2, 0.8) * K, None, col);
+            draw_cube((p + vec3(0.0, 2.4, 0.0)) * K, vec3(0.22, 4.8, 0.22) * K, None, Color::new(0.12, 0.14, 0.17, 1.0));
+            draw_cube((p + vec3(0.0, 4.9, 0.0)) * K, vec3(0.95, 1.25, 0.8) * K, None, Color::new(0.07, 0.08, 0.1, 1.0));
+            draw_sphere((p + vec3(0.0, 5.0, 0.42)) * K, 0.32 * K, None, col);
+            draw_sphere((p + vec3(0.0, 5.0, 0.42)) * K, 0.52 * K, None, Color::new(col.r, col.g, col.b, 0.12));
         }
         if st.shadow == 1 { self.car.draw_shadow(car, self.angle, K, CAR_SCALE); } else {
             // оптимизированная тень: тёмное пятно под машиной
@@ -664,6 +724,9 @@ impl World {
             draw_texture_ex(&r.texture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(sw, sh)), flip_y: true, ..Default::default() });
         }
         let text = |s: &str, x: f32, y: f32| draw_text_ex(s, x, y, TextParams { font: Some(font), font_size: (u * 0.22) as u16, color: WHITE, ..Default::default() });
+        // Clean, high-contrast glass HUD panels.
+        draw_rectangle(u * 0.16, u * 0.12, u * 2.45, u * 0.62, Color::new(0.015, 0.035, 0.075, 0.72));
+        draw_rectangle(u * 0.16, u * 0.12, u * 0.045, u * 0.62, Color::new(0.12, 0.62, 1.0, 0.95));
         let pad = |r: Rect, s: &str| {
             draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.0, 0.0, 0.0, if held(r) { 0.6 } else { 0.3 }));
             text(s, r.x + r.w * 0.2, r.y + r.h * 0.6);
@@ -684,10 +747,15 @@ impl World {
             }
             _ => { text("Свайп: влево/вправо руль, вверх газ, вниз тормоз", sw * 0.3, sh - u * 0.3); }
         }
-        if let Some(t) = &self.tex { draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(vec2(n, n)), ..Default::default() }); }
+        draw_rectangle(o.x - 5.0, o.y - 5.0, n + 10.0, n + 10.0, Color::new(0.015, 0.035, 0.075, 0.78));
+        if let Some(t) = &self.tex { draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(vec2(n, n)) , ..Default::default() }); }
+        draw_rectangle_lines(o.x - 2.0, o.y - 2.0, n + 4.0, n + 4.0, 2.0, Color::new(0.18, 0.65, 1.0, 0.9));
         let p = o + (self.pos + HALF) / (2.0 * HALF) * n;
-        draw_circle(p.x, p.y, n * 0.03, RED);
-        text(&format!("{} км/ч   FPS {}", (self.speed.abs() * 3.6) as i32, get_fps()), u * 1.6, u * 0.4);
+        draw_circle(p.x, p.y, n * 0.035, Color::new(0.1, 0.75, 1.0, 0.28));
+        draw_circle(p.x, p.y, n * 0.018, WHITE);
+        draw_circle(p.x, p.y, n * 0.011, Color::new(0.08, 0.55, 1.0, 1.0));
+        text(&format!("{} км/ч", (self.speed.abs() * 3.6) as i32), u * 1.6, u * 0.4);
+        text(&format!("FPS {}", get_fps()), u * 1.6, u * 0.67);
         draw_rectangle(exit.x, exit.y, exit.w, exit.h, Color::new(0.0, 0.0, 0.0, 0.5));
         text("Меню", exit.x + u * 0.25, exit.y + u * 0.33);
         let click = is_mouse_button_released(MouseButton::Left);
