@@ -497,14 +497,22 @@ fn carve(m: &Map, p: Vec2) -> f32 {
     0.18 * ((10.0 - Map::near(&m.segs, p)) / 10.0).max(0.0).min(1.0)
 }
 
-fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
+fn build(m: &Map, k: (i32, i32), st: &Settings) -> Vec<Mesh> {
     let o = vec2(k.0 as f32, k.1 as f32) * CH;
     let mut b = Builder::default();
     const N: usize = 24;
     let g: Vec<(Vec3, Color)> = (0..(N + 1) * (N + 1)).map(|i| {
         let p = o + vec2((i % (N + 1)) as f32, (i / (N + 1)) as f32) * (CH / N as f32);
         let y = if m.water_dist(p) < 0.0 { -1.5 } else { m.height(p) - carve(m, p) };
-        (vec3(p.x, y, p.y), rgb(m.color(p), 0.9 + 0.2 * noise(p, 23.0)))
+        let coarse = noise(p, if st.texture == 0 { 34.0 } else { 18.0 });
+        let fine = if st.texture >= 1 { noise(p, 3.8) * 0.055 + noise(p, 9.0) * 0.035 } else { 0.0 };
+        let slope_x = m.height(p + vec2(8.0, 0.0)) - m.height(p - vec2(8.0, 0.0));
+        let slope_z = m.height(p + vec2(0.0, 8.0)) - m.height(p - vec2(0.0, 8.0));
+        let directional = if st.lighting == 0 { 0.98 } else {
+            (0.96 + (-slope_x * 0.012 + slope_z * 0.009)).clamp(0.78, 1.18)
+        };
+        let detail = (0.88 + 0.18 * coarse + fine) * directional;
+        (vec3(p.x, y, p.y), rgb(m.color(p), detail.clamp(0.72, 1.25)))
     }).collect();
     for z in 0..N { for x in 0..N {
         let i = z * (N + 1) + x;
@@ -526,7 +534,12 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
             let t = delta.normalize();
             let n = vec2(-t.y, t.x) * road.w * 0.5;
             let at = |p: Vec2| vec3(p.x, road_y(m, p) + 0.08, p.y);
-            b.quad([at(p0 + n), at(p1 + n), at(p1 - n), at(p0 - n)], [rgb(road.col, 1.0); 4]);
+            let road_tone = |p: Vec2| {
+                let grain = if st.texture == 0 { 0.0 } else { (noise(p, 2.4) - 0.5) * 0.12 + (noise(p, 11.0) - 0.5) * 0.08 };
+                rgb(road.col, (1.0 + grain).clamp(0.78, 1.18))
+            };
+            b.quad([at(p0 + n), at(p1 + n), at(p1 - n), at(p0 - n)],
+                [road_tone(p0 + n), road_tone(p1 + n), road_tone(p1 - n), road_tone(p0 - n)]);
 
             if road.w >= 20.0 {
                 let mark = vec2(-t.y, t.x) * 0.22;
@@ -558,14 +571,14 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
                 let c = vec3(h.p.x, m.height(h.p), h.p.y);
                 b.boxy(c, h.ang, h.w, h.h, h.d, h.col, 1.0);
                 // Architectural detailing: illuminated window grids, facade bands and roof caps.
-                if h.h > 7.0 && h.w > 10.0 && h.d > 7.0 {
+                if st.texture > 0 && h.h > 7.0 && h.w > 10.0 && h.d > 7.0 {
                     let a = Vec2::from_angle(h.ang);
                     let facade = |x: f32, z: f32, y: f32| {
                         let q = a.rotate(vec2(x, z));
                         vec3(h.p.x + q.x, m.height(h.p) + y, h.p.y + q.y)
                     };
-                    let rows = ((h.h / 5.0).floor() as i32).max(1).min(9);
-                    let cols = ((h.w / 4.5).floor() as i32).max(2).min(8);
+                    let rows = ((h.h / if st.texture == 2 { 3.8 } else { 5.0 }).floor() as i32).max(1).min(12);
+                    let cols = ((h.w / if st.texture == 2 { 3.4 } else { 4.5 }).floor() as i32).max(2).min(10);
                     let pane = if hash(h.p.x as i32, h.p.y as i32) > 0.48 { 0x91B9D2 } else { 0xE5C98B };
                     for side in [-1.0f32, 1.0] {
                         for row in 0..rows {
@@ -622,6 +635,34 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
             b.boxy(c + vec3(1.3 * s, 5.1 * s, -0.8 * s), r.f(0.0, 3.0), 3.6 * s, 3.7 * s, 3.8 * s, leaf, 0.55);
         }
     }
+    // Grass tufts are generated deterministically per chunk and excluded from
+    // roads, water and building footprints. They are lightweight crossed quads.
+    let grass_count = [0usize, 42, 88][st.grass.min(2)];
+    for _ in 0..grass_count {
+        let p = o + vec2(r.f(0.0, CH), r.f(0.0, CH));
+        if m.water_dist(p) < 12.0 || Map::near(&m.segs, p) < 8.0 { continue; }
+        if m.dist.iter().any(|d| d.inside(p)) && r.f(0.0, 1.0) > 0.22 { continue; }
+        let (bi, bj) = cell(p, 96.0);
+        let blocked = (-1..=1).any(|x| (-1..=1).any(|z| {
+            m.blds.get(&(bi + x, bj + z)).map_or(false, |v| v.iter().any(|h| h.p.distance(p) < h.w.max(h.d) * 0.55 + 2.0))
+        }));
+        if blocked { continue; }
+        let base_y = terrain_mesh_y(m, p) + 0.05;
+        let h = r.f(0.35, if st.grass == 2 { 0.95 } else { 0.65 });
+        let width = r.f(0.12, 0.24);
+        let green = [0x4F8B3E, 0x6A9E43, 0x83A94C, 0x3D773B][(r.f(0.0, 3.99)) as usize];
+        let mut blade = |a: f32| {
+            let d = Vec2::from_angle(a) * width;
+            let tip = Vec2::from_angle(a + 0.55) * (width * 0.35);
+            let q = [vec3(p.x - d.x, base_y, p.y - d.y),
+                     vec3(p.x + d.x, base_y, p.y + d.y),
+                     vec3(p.x + tip.x, base_y + h, p.y + tip.y),
+                     vec3(p.x - tip.x, base_y + h * 0.92, p.y - tip.y)];
+            b.quad(q, [rgb(green, 0.75), rgb(green, 0.9), rgb(green, 1.18), rgb(green, 1.05)]);
+        };
+        blade(r.f(0.0, 3.14));
+        blade(r.f(0.0, 3.14));
+    }
     b.flush();
     b.done
 }
@@ -642,7 +683,7 @@ pub struct World {
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
     pitch: f32, roll: f32, steer_angle: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
-    route: Option<Vec<Vec2>>, destination: Option<Vec2>,
+    route: Option<Vec<Vec2>>, destination: Option<Vec2>, build_quality: (usize, usize, usize),
 }
 
 // Обрезает отрезок по прямоугольнику: линии карты не выходят за рамку мини-карты.
@@ -668,9 +709,15 @@ impl World {
     pub fn new() -> Self {
         World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, waters: HashMap::new(), puffs: Vec::new(), puff_t: 0.0, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0, pitch: 0.0, roll: 0.0, steer_angle: 0.0,
             tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new(),
-            route: None, destination: None }
+            route: None, destination: None, build_quality: (usize::MAX, usize::MAX, usize::MAX) }
     }
     pub fn load(&mut self, n: usize, st: &Settings) -> f32 {
+        let quality = (st.texture, st.lighting, st.grass);
+        if self.build_quality != quality {
+            self.chunks.clear();
+            self.waters.clear();
+            self.build_quality = quality;
+        }
         let rad = [2, 3, 4][st.dist.min(2)];
         let (px, pz) = cell(self.pos, CH);
         self.chunks.retain(|k, _| (k.0 - px).abs() <= rad + 1 && (k.1 - pz).abs() <= rad + 1);
@@ -679,7 +726,7 @@ impl World {
         for d in 0..=rad { for x in -d..=d { for z in -d..=d {
             if x.abs().max(z.abs()) != d { continue; }
             let k = (px + x, pz + z);
-            if !self.chunks.contains_key(&k) && left > 0 { let c = build(&self.m, k); self.chunks.insert(k, c); let wc = water_cells(&self.m, k); self.waters.insert(k, wc); left -= 1; }
+            if !self.chunks.contains_key(&k) && left > 0 { let c = build(&self.m, k, st); self.chunks.insert(k, c); let wc = water_cells(&self.m, k); self.waters.insert(k, wc); left -= 1; }
             if self.chunks.contains_key(&k) { ready += 1; }
         } } }
         ready as f32 / ((2 * rad + 1) * (2 * rad + 1)) as f32
@@ -888,8 +935,31 @@ impl World {
         let cy = cp.y.max(self.m.height(vec2(cp.x, cp.z)) + 1.0);
         set_camera(&Camera3D { position: vec3(cp.x, cy, cp.z) * K, target: (car + vec3(0.0, 1.5, 0.0)) * K, up: vec3(0.0, 1.0, 0.0), render_target: rt.clone(), ..Default::default() });
         let cycle = (get_time() as f32 * 0.018).sin() * 0.5 + 0.5;
-        let sky = Color::new(0.18 + 0.48 * cycle, 0.25 + 0.45 * cycle, 0.42 + 0.38 * cycle, 1.0);
+        let sky = if st.sky == 0 {
+            Color::new(0.18 + 0.48 * cycle, 0.25 + 0.45 * cycle, 0.42 + 0.38 * cycle, 1.0)
+        } else {
+            // Brighter saturated daytime sky with a cooler twilight floor.
+            Color::new(0.12 + 0.27 * cycle, 0.34 + 0.43 * cycle, 0.66 + 0.31 * cycle, 1.0)
+        };
         clear_background(sky);
+        // Soft stylized cloud banks: inexpensive sphere clusters positioned
+        // relative to the camera so they remain in the distant sky.
+        let cloud_count = [0usize, 4, 8][st.sky.min(2)];
+        let cloud_t = get_time() as f32 * 0.35;
+        for i in 0..cloud_count {
+            let fi = i as f32;
+            let dx = ((fi * 2.37 + cloud_t * 0.12).sin()) * 145.0;
+            let dz = -180.0 + (fi * 1.71).cos() * 105.0;
+            let center = vec3(cp.x + dx, cp.y + 105.0 + (fi * 0.8).sin() * 8.0, cp.z + dz);
+            let alpha = if st.sky == 2 { 0.94 } else { 0.82 };
+            let cloud = Color::new(0.88, 0.94, 1.0, alpha);
+            draw_sphere((center + vec3(-12.0, 0.0, 0.0)) * K, 10.0 * K, None, cloud);
+            draw_sphere(center * K, 14.0 * K, None, cloud);
+            draw_sphere((center + vec3(13.0, -2.0, 2.0)) * K, 9.0 * K, None, cloud);
+            if st.sky == 2 {
+                draw_sphere((center + vec3(2.0, 5.0, 0.0)) * K, 8.0 * K, None, Color::new(1.0, 1.0, 1.0, 0.92));
+            }
+        }
         let look = vec2(-off.x, -off.z).normalize_or_zero();
         for (k, meshes) in &self.chunks {
             let mid = vec2(k.0 as f32 + 0.5, k.1 as f32 + 0.5) * CH;
@@ -955,12 +1025,7 @@ impl World {
         let lamp_color = if brake_lamps { Color::new(1.0, 0.015, 0.01, 1.0) } else { Color::new(0.28, 0.012, 0.012, 1.0) };
         for side in [-1.0f32, 1.0] {
             let lp = vec3(lamp_back.x + lamp_side.x * 0.62 * side, lamp_y, lamp_back.y + lamp_side.y * 0.62 * side);
-            draw_cube(
-    lp * K,
-    vec3(0.24, 0.12, 0.08) * K,
-    None,
-    lamp_color
-);
+            draw_cube(lp * K, vec3(0.24, 0.12, 0.08) * K, None, lamp_color);
             if brake_lamps {
                 draw_sphere(lp * K, 0.10 * K, None, Color::new(1.0, 0.02, 0.01, 0.22));
             }
