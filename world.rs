@@ -505,13 +505,16 @@ fn build(m: &Map, k: (i32, i32), st: &Settings) -> Vec<Mesh> {
         let p = o + vec2((i % (N + 1)) as f32, (i / (N + 1)) as f32) * (CH / N as f32);
         let y = if m.water_dist(p) < 0.0 { -1.5 } else { m.height(p) - carve(m, p) };
         let coarse = noise(p, if st.texture == 0 { 34.0 } else { 18.0 });
-        let fine = if st.texture >= 1 { noise(p, 3.8) * 0.055 + noise(p, 9.0) * 0.035 } else { 0.0 };
+        let fine = if st.texture >= 1 {
+            noise(p, 3.8) * 0.085 + noise(p, 9.0) * 0.055
+                + if st.texture >= 2 { noise(p, 1.7) * 0.035 } else { 0.0 }
+        } else { 0.0 };
         let slope_x = m.height(p + vec2(8.0, 0.0)) - m.height(p - vec2(8.0, 0.0));
         let slope_z = m.height(p + vec2(0.0, 8.0)) - m.height(p - vec2(0.0, 8.0));
         let directional = if st.lighting == 0 { 0.98 } else {
             (0.96 + (-slope_x * 0.012 + slope_z * 0.009)).clamp(0.78, 1.18)
         };
-        let detail = (0.88 + 0.18 * coarse + fine) * directional;
+        let detail = (0.84 + 0.22 * coarse + fine) * directional;
         (vec3(p.x, y, p.y), rgb(m.color(p), detail.clamp(0.72, 1.25)))
     }).collect();
     for z in 0..N { for x in 0..N {
@@ -535,7 +538,10 @@ fn build(m: &Map, k: (i32, i32), st: &Settings) -> Vec<Mesh> {
             let n = vec2(-t.y, t.x) * road.w * 0.5;
             let at = |p: Vec2| vec3(p.x, road_y(m, p) + 0.08, p.y);
             let road_tone = |p: Vec2| {
-                let grain = if st.texture == 0 { 0.0 } else { (noise(p, 2.4) - 0.5) * 0.12 + (noise(p, 11.0) - 0.5) * 0.08 };
+                let grain = if st.texture == 0 { 0.0 } else {
+                    (noise(p, 2.4) - 0.5) * 0.18 + (noise(p, 11.0) - 0.5) * 0.12
+                        + if st.texture >= 2 { (noise(p, 0.9) - 0.5) * 0.06 } else { 0.0 }
+                };
                 rgb(road.col, (1.0 + grain).clamp(0.78, 1.18))
             };
             b.quad([at(p0 + n), at(p1 + n), at(p1 - n), at(p0 - n)],
@@ -621,11 +627,13 @@ fn build(m: &Map, k: (i32, i32), st: &Settings) -> Vec<Mesh> {
             // Layered conifer silhouette instead of a single low-poly spike.
             let a = r.f(0.0, 3.0);
             b.boxy(c, a, 0.8 * s, 4.0 * s, 0.8 * s, 0x66513A, 1.0);
-            for layer in 0..3 {
+            for layer in 0..4 {
                 let f = layer as f32;
-                b.boxy(c + vec3(0.0, (3.0 + f * 2.8) * s, 0.0), a,
-                    (7.0 - f * 1.45) * s, (7.0 - f * 0.6) * s, (7.0 - f * 1.45) * s,
-                    [0x244D32, 0x2E613A, 0x3B7044][layer], 0.18);
+                let palette = [0x1D472D, 0x285B35, 0x367044, 0x4A8050];
+                let width = (7.8 - f * 1.45) * s;
+                b.boxy(c + vec3(0.0, (2.8 + f * 2.35) * s, 0.0), a,
+                    width, (6.2 - f * 0.35) * s, width,
+                    palette[layer], 0.12 + f * 0.04);
             }
         } else {
             b.boxy(c, 0.0, 0.9 * s, 5.5 * s, 0.9 * s, 0x76553A, 1.0);
@@ -637,7 +645,7 @@ fn build(m: &Map, k: (i32, i32), st: &Settings) -> Vec<Mesh> {
     }
     // Grass tufts are generated deterministically per chunk and excluded from
     // roads, water and building footprints. They are lightweight crossed quads.
-    let grass_count = [0usize, 42, 88][st.grass.min(2)];
+    let grass_count = [0usize, 120, 220][st.grass.min(2)];
     for _ in 0..grass_count {
         let p = o + vec2(r.f(0.0, CH), r.f(0.0, CH));
         if m.water_dist(p) < 12.0 || Map::near(&m.segs, p) < 8.0 { continue; }
@@ -648,9 +656,9 @@ fn build(m: &Map, k: (i32, i32), st: &Settings) -> Vec<Mesh> {
         }));
         if blocked { continue; }
         let base_y = terrain_mesh_y(m, p) + 0.05;
-        let h = r.f(0.35, if st.grass == 2 { 0.95 } else { 0.65 });
-        let width = r.f(0.12, 0.24);
-        let green = [0x4F8B3E, 0x6A9E43, 0x83A94C, 0x3D773B][(r.f(0.0, 3.99)) as usize];
+        let h = r.f(0.28, if st.grass == 2 { 1.15 } else { 0.78 });
+        let width = r.f(0.13, 0.29);
+        let green = [0x477D39, 0x5E9140, 0x79A34A, 0x91A94F, 0x3C7138][(r.f(0.0, 4.99)) as usize];
         let mut blade = |a: f32| {
             let d = Vec2::from_angle(a) * width;
             let tip = Vec2::from_angle(a + 0.55) * (width * 0.35);
@@ -942,22 +950,65 @@ impl World {
             Color::new(0.12 + 0.27 * cycle, 0.34 + 0.43 * cycle, 0.66 + 0.31 * cycle, 1.0)
         };
         clear_background(sky);
-        // Soft stylized cloud banks: inexpensive sphere clusters positioned
-        // relative to the camera so they remain in the distant sky.
-        let cloud_count = [0usize, 4, 8][st.sky.min(2)];
-        let cloud_t = get_time() as f32 * 0.35;
+        // Camera-centred sky dome: a real vertical colour gradient instead of
+        // a single flat clear colour. The mesh follows the camera, so the
+        // horizon stays filled while driving around the world.
+        if st.sky > 0 {
+            let mut dome = Builder::default();
+            let radius = 900.0;
+            let base = cp + vec3(0.0, -18.0, 0.0);
+            let rings = 10usize;
+            let slices = 40usize;
+            for ring in 0..rings {
+                let p0 = (ring as f32 / rings as f32) * std::f32::consts::FRAC_PI_2;
+                let p1 = ((ring + 1) as f32 / rings as f32) * std::f32::consts::FRAC_PI_2;
+                for slice in 0..slices {
+                    let a0 = slice as f32 / slices as f32 * std::f32::consts::TAU;
+                    let a1 = (slice + 1) as f32 / slices as f32 * std::f32::consts::TAU;
+                    let point = |phi: f32, a: f32| {
+                        base + vec3(a.cos() * phi.cos() * radius,
+                                    phi.sin() * radius,
+                                    a.sin() * phi.cos() * radius)
+                    };
+                    let horizon = Color::new(0.52, 0.76, 0.91, 1.0);
+                    let zenith = if st.sky == 2 {
+                        Color::new(0.10, 0.43, 0.78, 1.0)
+                    } else {
+                        Color::new(0.20, 0.57, 0.86, 1.0)
+                    };
+                    let blend = |v: f32| Color::new(
+                        horizon.r + (zenith.r - horizon.r) * v,
+                        horizon.g + (zenith.g - horizon.g) * v,
+                        horizon.b + (zenith.b - horizon.b) * v, 1.0);
+                    dome.quad(
+                        [point(p0, a0), point(p0, a1), point(p1, a1), point(p1, a0)],
+                        [blend(ring as f32 / rings as f32),
+                         blend(ring as f32 / rings as f32),
+                         blend((ring + 1) as f32 / rings as f32),
+                         blend((ring + 1) as f32 / rings as f32)]
+                    );
+                }
+            }
+            dome.flush();
+            for mesh in &dome.done { draw_mesh(mesh); }
+        }
+        // Puffy stylized cloud formations. Higher tiers add more lobes and
+        // brighter upper surfaces; all clouds drift slowly across the sky.
+        let cloud_count = [0usize, 7, 13][st.sky.min(2)];
+        let cloud_t = get_time() as f32 * 0.22;
         for i in 0..cloud_count {
             let fi = i as f32;
-            let dx = ((fi * 2.37 + cloud_t * 0.12).sin()) * 145.0;
-            let dz = -180.0 + (fi * 1.71).cos() * 105.0;
-            let center = vec3(cp.x + dx, cp.y + 105.0 + (fi * 0.8).sin() * 8.0, cp.z + dz);
-            let alpha = if st.sky == 2 { 0.94 } else { 0.82 };
-            let cloud = Color::new(0.88, 0.94, 1.0, alpha);
-            draw_sphere((center + vec3(-12.0, 0.0, 0.0)) * K, 10.0 * K, None, cloud);
-            draw_sphere(center * K, 14.0 * K, None, cloud);
-            draw_sphere((center + vec3(13.0, -2.0, 2.0)) * K, 9.0 * K, None, cloud);
+            let dx = ((fi * 2.37 + cloud_t * 0.12).sin()) * 175.0;
+            let dz = -210.0 + (fi * 1.71).cos() * 135.0;
+            let center = vec3(cp.x + dx, cp.y + 88.0 + (fi * 0.8).sin() * 10.0, cp.z + dz);
+            let cloud = Color::new(0.91, 0.96, 1.0, 0.96);
+            draw_sphere((center + vec3(-17.0, -1.5, 0.0)) * K, 13.0 * K, None, cloud);
+            draw_sphere((center + vec3(-7.0, 4.0, 0.0)) * K, 16.0 * K, None, Color::new(0.98, 0.99, 1.0, 0.98));
+            draw_sphere(center * K, 18.0 * K, None, cloud);
+            draw_sphere((center + vec3(15.0, -2.0, 1.0)) * K, 12.0 * K, None, cloud);
             if st.sky == 2 {
-                draw_sphere((center + vec3(2.0, 5.0, 0.0)) * K, 8.0 * K, None, Color::new(1.0, 1.0, 1.0, 0.92));
+                draw_sphere((center + vec3(3.0, 8.0, 0.0)) * K, 11.0 * K, None, WHITE);
+                draw_sphere((center + vec3(25.0, -4.0, 0.0)) * K, 8.0 * K, None, Color::new(0.82, 0.91, 1.0, 0.95));
             }
         }
         let look = vec2(-off.x, -off.z).normalize_or_zero();
