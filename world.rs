@@ -32,6 +32,29 @@ fn noise(p: Vec2, s: f32) -> f32 {
     a + (b - a) * u.y
 }
 fn cell(p: Vec2, s: f32) -> (i32, i32) { ((p.x / s).floor() as i32, (p.y / s).floor() as i32) }
+
+// Clip a world-space segment to a chunk rectangle. This prevents a road mesh
+// from being assigned to only the chunk containing its midpoint.
+fn clip_segment_rect(a: Vec2, b: Vec2, r: Rect) -> Option<(Vec2, Vec2)> {
+    let d = b - a;
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    for (p, q) in [
+        (-d.x, a.x - r.x),
+        ( d.x, r.x + r.w - a.x),
+        (-d.y, a.y - r.y),
+        ( d.y, r.y + r.h - a.y),
+    ] {
+        if p.abs() < 1.0e-6 {
+            if q < 0.0 { return None; }
+        } else {
+            let t = q / p;
+            if p < 0.0 { t0 = t0.max(t); } else { t1 = t1.min(t); }
+            if t0 > t1 { return None; }
+        }
+    }
+    Some((a + d * t0, a + d * t1))
+}
 fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let d = b - a;
     p.distance(a + d * ((p - a).dot(d) / d.length_squared().max(0.01)).max(0.0).min(1.0))
@@ -212,7 +235,7 @@ impl Map {
     }
     fn place(&mut self, b: Bld) -> bool {
         let r = b.w.max(b.d) * 0.55;
-        if b.p.x.abs() > HALF || b.p.y.abs() > HALF || Self::near(&self.segs, b.p) < r * 0.8 || self.water_dist(b.p) < r + 8.0 { return false; }
+        if b.p.x.abs() > HALF || b.p.y.abs() > HALF || Self::near(&self.segs, b.p) < r + 7.0 || self.water_dist(b.p) < r + 8.0 { return false; }
         let (i, j) = cell(b.p, 96.0);
         for x in i - 1..=i + 1 { for y in j - 1..=j + 1 {
             if let Some(v) = self.blds.get(&(x, y)) { if v.iter().any(|o| o.p.distance(b.p) < r + o.w.max(o.d) * 0.55) { return false; } }
@@ -389,6 +412,17 @@ impl Map {
         m.road(spline(&[(-10.0, -250.0), (8.0, -90.0), (22.0, 60.0), (30.0, 190.0)]), 46.0, 0x6E5F5C);
         m.road(spline(&[(-850.0, 540.0), (-280.0, 190.0), (120.0, 260.0), (560.0, 350.0)]), 12.0, 0x4A4D52);
         m.poi.push((vec2(10.0, -30.0), "Красная площадь"));
+
+        // Final geometry validation: manually inserted landmarks and fences
+        // must obey the same road-clearance rule as procedurally placed houses.
+        let road_segments = &m.segs;
+        for buildings in m.blds.values_mut() {
+            buildings.retain(|b| {
+                let footprint = b.w.max(b.d) * 0.55;
+                Map::near(road_segments, b.p) >= footprint + 7.0
+            });
+        }
+        m.blds.retain(|_, v| !v.is_empty());
         m
     }
 }
@@ -422,11 +456,46 @@ impl Builder {
     }
 }
 
-fn road_y(m: &Map, p: Vec2) -> f32 {
-    let lift = 3.5 * ((40.0 - m.water_dist(p)) / 30.0).max(0.0).min(1.0);
-    m.height(p) + 0.1 + lift
+fn terrain_mesh_y(m: &Map, p: Vec2) -> f32 {
+    // Match the exact 8 m terrain grid and its q0-q2 triangle diagonal.
+    // Road vertices sampled from the raw height function caused visible gaps
+    // because they did not match the triangulated ground mesh.
+    let step = CH / 24.0;
+    let ix = (p.x / step).floor();
+    let iz = (p.y / step).floor();
+    let x0 = ix * step;
+    let z0 = iz * step;
+    let fx = ((p.x - x0) / step).clamp(0.0, 1.0);
+    let fz = ((p.y - z0) / step).clamp(0.0, 1.0);
+    let h = |x: f32, z: f32| {
+        let q = vec2(x, z);
+        if m.water_dist(q) < 0.0 { -1.5 } else { m.height(q) - carve(m, q) }
+    };
+    let h00 = h(x0, z0);
+    let h10 = h(x0 + step, z0);
+    let h11 = h(x0 + step, z0 + step);
+    let h01 = h(x0, z0 + step);
+    if fx >= fz {
+        h00 + fx * (h10 - h00) + fz * (h11 - h10)
+    } else {
+        h00 + fz * (h01 - h00) + fx * (h11 - h01)
+    }
 }
-fn carve(m: &Map, p: Vec2) -> f32 { 1.5 * ((13.0 - Map::near(&m.segs, p)) / 10.0).max(0.0).min(1.0) }
+fn road_y(m: &Map, p: Vec2) -> f32 {
+    let water = m.water_dist(p);
+    if water < 0.0 {
+        // Elevated deck over rivers and lakes.
+        m.height(p) + 3.6
+    } else {
+        let lift = 3.5 * ((40.0 - water) / 30.0).max(0.0).min(1.0);
+        terrain_mesh_y(m, p) + 0.12 + lift
+    }
+}
+fn carve(m: &Map, p: Vec2) -> f32 {
+    // Only a shallow shoulder recess: deep carving made roads look suspended
+    // above the terrain sampled by the coarse ground mesh.
+    0.18 * ((10.0 - Map::near(&m.segs, p)) / 10.0).max(0.0).min(1.0)
+}
 
 fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
     let o = vec2(k.0 as f32, k.1 as f32) * CH;
@@ -442,32 +511,44 @@ fn build(m: &Map, k: (i32, i32)) -> Vec<Mesh> {
         let q = [g[i], g[i + 1], g[i + N + 2], g[i + N + 1]];
         b.quad([q[0].0, q[1].0, q[2].0, q[3].0], [q[0].1, q[1].1, q[2].1, q[3].1]);
     } }
-    // дороги: ленты по кривой, над водой поднимаются в мосты
+    // Дороги клипуются по границам чанка, а каждая кромка получает
+    // собственную высоту рельефа. Это убирает пропуски на границах чанков
+    // и пересечения дорожного полотна с землёй на склонах.
+    let chunk_rect = Rect::new(o.x, o.y, CH, CH);
     for road in &m.roads {
-        for s in road.pts.windows(2) {
-            let mid = (s[0] + s[1]) * 0.5;
-            if cell(mid, CH) != k { continue; }
-            let t = (s[1] - s[0]).normalize();
+        for seg in road.pts.windows(2) {
+            let (p0, p1) = match clip_segment_rect(seg[0], seg[1], chunk_rect) {
+                Some(v) => v,
+                None => continue,
+            };
+            let delta = p1 - p0;
+            if delta.length_squared() < 0.01 { continue; }
+            let t = delta.normalize();
             let n = vec2(-t.y, t.x) * road.w * 0.5;
-            let (y0, y1) = (road_y(m, s[0]), road_y(m, s[1]));
-            let at = |p: Vec2, y: f32| vec3(p.x, y, p.y);
-            b.quad([at(s[0] + n, y0), at(s[1] + n, y1), at(s[1] - n, y1), at(s[0] - n, y0)], [rgb(road.col, 1.0); 4]);
+            let at = |p: Vec2| vec3(p.x, road_y(m, p) + 0.08, p.y);
+            b.quad([at(p0 + n), at(p1 + n), at(p1 - n), at(p0 - n)], [rgb(road.col, 1.0); 4]);
+
             if road.w >= 20.0 {
                 let mark = vec2(-t.y, t.x) * 0.22;
-                let len = s[0].distance(s[1]);
+                let len = p0.distance(p1);
                 if len > 8.0 {
-                    let a = s[0] + t * (len * 0.2);
-                    let z = s[0] + t * (len * 0.48);
-                    b.quad([at(a + mark, road_y(m, a) + 0.22), at(z + mark, road_y(m, z) + 0.22),
-                            at(z - mark, road_y(m, z) + 0.22), at(a - mark, road_y(m, a) + 0.22)], [rgb(0xE9E7D9, 0.88); 4]);
+                    let a = p0 + t * (len * 0.2);
+                    let z = p0 + t * (len * 0.48);
+                    b.quad([at(a + mark) + vec3(0.0, 0.18, 0.0), at(z + mark) + vec3(0.0, 0.18, 0.0),
+                            at(z - mark) + vec3(0.0, 0.18, 0.0), at(a - mark) + vec3(0.0, 0.18, 0.0)], [rgb(0xE9E7D9, 0.88); 4]);
                 }
             }
             if road.w > 20.0 && road.w < 30.0 {
                 let e = vec2(-t.y, t.x) * 0.3;
-                b.quad([at(s[0] + e, y0 + 0.3), at(mid + e, (y0 + y1) / 2.0 + 0.3), at(mid - e, (y0 + y1) / 2.0 + 0.3), at(s[0] - e, y0 + 0.3)], [rgb(0xE8E8E8, 1.0); 4]);
+                let mid = (p0 + p1) * 0.5;
+                b.quad([at(p0 + e) + vec3(0.0, 0.22, 0.0), at(mid + e) + vec3(0.0, 0.22, 0.0),
+                        at(mid - e) + vec3(0.0, 0.22, 0.0), at(p0 - e) + vec3(0.0, 0.22, 0.0)], [rgb(0xE8E8E8, 1.0); 4]);
             }
-            if m.water_dist(mid) < 0.0 {
-                for side in [n, -n] { b.boxy(at(mid + side, (y0 + y1) / 2.0 - 6.0), t.y.atan2(t.x), 2.0, 7.5, 1.0, 0xB0B0B0, 1.0); }
+            if m.water_dist((p0 + p1) * 0.5) < 0.0 {
+                let mid = (p0 + p1) * 0.5;
+                for side in [n, -n] {
+                    b.boxy(at(mid + side) + vec3(0.0, -6.0, 0.0), t.y.atan2(t.x), 2.0, 7.5, 1.0, 0xB0B0B0, 1.0);
+                }
             }
         }
     }
@@ -723,7 +804,7 @@ impl World {
         const WHEEL_BASE: f32 = 2.7;
         let dir = vec2(self.angle.sin(), self.angle.cos());
         let ground_h = |p: Vec2| {
-            if Map::near(&self.m.segs, p) < 1.0 { road_y(&self.m, p) } else { self.m.height(p) }
+            if Map::near(&self.m.segs, p) <= 0.5 { road_y(&self.m, p) } else { terrain_mesh_y(&self.m, p) }
         };
         let sample = 2.0;
         let slope = ((ground_h(self.pos + dir * sample) - ground_h(self.pos - dir * sample)) / (2.0 * sample)).atan();
@@ -774,7 +855,7 @@ impl World {
             self.rt.as_ref().map(|r| r.0.clone())
         } else { None };
 
-        let y = if on_road { road_y(&self.m, self.pos) } else { self.m.height(self.pos) };
+        let y = if on_road { road_y(&self.m, self.pos) } else { terrain_mesh_y(&self.m, self.pos) };
         // Кузов повторяет продольный профиль склона: нос вверх на подъёме,
         // вниз на спуске. Сглаживание имитирует подвеску, без резких скачков.
         let pose_dir = vec2(self.angle.sin(), self.angle.cos());
