@@ -68,7 +68,7 @@ impl CarModel {
     }
 
     // at: низ машины на земле, yaw: курс, spin: вращение колёс, steer: поворот передних колёс
-    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, k: f32, scale: f32, cam: Option<Vec3>) {
+    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, pitch: f32, roll: f32, k: f32, scale: f32, cam: Option<Vec3>) {
         let rot = Vec2::from_angle(-yaw);
         let place0 = |p: Vec3| { let p = p * scale; let r = rot.rotate(vec2(p.x, p.z)); at + vec3(r.x, p.y, r.y) };
         let (sc, ss) = (spin.cos(), spin.sin());
@@ -88,9 +88,16 @@ impl CarModel {
                             if w == 0 || w == 3 { p = vec3(p.x * tc + p.z * ts, p.y, -p.x * ts + p.z * tc); }
                             p += self.wheels[w];
                         }
+                        // Наклон кузова вокруг поперечной и продольной осей.
+                        let (cp, sp) = (pitch.cos(), pitch.sin());
+                        let (cr, sr) = (roll.cos(), roll.sin());
+                        p = vec3(p.x, p.y * cp - p.z * sp, p.y * sp + p.z * cp);
+                        p = vec3(p.x * cr - p.y * sr, p.x * sr + p.y * cr, p.z);
                         let wp = place0(p);
                         if gloss {
-                            let nl = d.n[vi];
+                            let mut nl = d.n[vi];
+                            nl = vec3(nl.x, nl.y * cp - nl.z * sp, nl.y * sp + nl.z * cp);
+                            nl = vec3(nl.x * cr - nl.y * sr, nl.x * sr + nl.y * cr, nl.z);
                             let nr = rot.rotate(vec2(nl.x, nl.z));
                             let col = shine(d.base, d.shade[vi], vec3(nr.x, nl.y, nr.y), (cam.unwrap() - wp).normalize_or_zero(), d.kind == 1);
                             *v = Vertex::new2(wp * k, v.uv, col);

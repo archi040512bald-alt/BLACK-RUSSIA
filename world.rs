@@ -475,11 +475,12 @@ fn water_cells(m: &Map, k: (i32, i32)) -> Vec<Vec2> {
 pub struct World {
     car: CarModel, spin: f32, steer: f32, cam_yaw: f32, cam_pitch: f32, cam_t: f32, drag: Option<(u64, Vec2)>, rt: Option<(RenderTarget, (u32, u32))>, waters: HashMap<(i32, i32), Vec<Vec2>>, puffs: Vec<(Vec3, Vec3, f32)>, puff_t: f32, swipe: Option<(u64, Vec2)>,
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
+    pitch: f32, roll: f32, steer_angle: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
 }
 impl World {
     pub fn new() -> Self {
-        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, waters: HashMap::new(), puffs: Vec::new(), puff_t: 0.0, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0,
+        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, waters: HashMap::new(), puffs: Vec::new(), puff_t: 0.0, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0, pitch: 0.0, roll: 0.0, steer_angle: 0.0,
             tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new() }
     }
     pub fn load(&mut self, n: usize, st: &Settings) -> f32 {
@@ -602,10 +603,40 @@ impl World {
             self.cam_yaw -= self.cam_yaw * k;
             self.cam_pitch += (pitch0 - self.cam_pitch) * k;
         }
-        if gas_on { self.speed += 12.0 * dt; }
-        if brake_on { self.speed -= 20.0 * dt; }
-        self.speed = (self.speed * (1.0 - 0.3 * dt)).max(-8.0).min(38.0);
-        self.angle += turn * dt * 1.8 * (self.speed / 10.0).max(-1.0).min(1.0);
+        // Физическая модель: продольная динамика, масса, сопротивление,
+        // уклон дороги и ограничение сцепления шин.
+        const MASS_KG: f32 = 1500.0;
+        const ENGINE_FORCE_N: f32 = 9000.0;
+        const BRAKE_FORCE_N: f32 = 12500.0;
+        const WHEEL_BASE: f32 = 2.7;
+        let dir = vec2(self.angle.sin(), self.angle.cos());
+        let ground_h = |p: Vec2| {
+            if Map::near(&self.m.segs, p) < 1.0 { road_y(&self.m, p) } else { self.m.height(p) }
+        };
+        let sample = 2.0;
+        let slope = ((ground_h(self.pos + dir * sample) - ground_h(self.pos - dir * sample)) / (2.0 * sample)).atan();
+        let engine_accel = ENGINE_FORCE_N / MASS_KG;
+        let brake_accel = BRAKE_FORCE_N / MASS_KG;
+        let mut accel = -9.81 * slope.sin() * self.speed.signum();
+        if gas_on {
+            accel += if self.speed < -0.5 { brake_accel * 0.72 } else { engine_accel };
+        }
+        if brake_on {
+            if self.speed.abs() > 0.25 { accel -= brake_accel * self.speed.signum(); }
+            else { accel = 0.0; self.speed = 0.0; }
+        }
+        // Аэродинамика и сопротивление качению.
+        accel -= 0.012 * self.speed * self.speed.abs() / MASS_KG * 100.0;
+        accel -= 0.018 * 9.81 * self.speed.signum();
+        self.speed = (self.speed + accel * dt).clamp(-8.0, 42.0);
+
+        // Руль работает как угол поворота передних колёс; на скорости
+        // чувствительность и сцепление постепенно ограничиваются.
+        let steer_target = turn * 0.52;
+        self.steer_angle += (steer_target - self.steer_angle) * (dt * 5.5).min(1.0);
+        let grip = if Map::near(&self.m.segs, self.pos) < 1.0 { 1.0 } else { 0.58 };
+        let yaw_rate = self.speed / WHEEL_BASE * self.steer_angle.tan() * grip;
+        self.angle += yaw_rate * dt;
         self.spin += self.speed * dt / (0.31 * CAR_SCALE);
         self.steer += (turn * 0.45 - self.steer) * (dt * 8.0).min(1.0);
         let dir = vec2(self.angle.sin(), self.angle.cos());
@@ -616,7 +647,9 @@ impl World {
             h.h > 1.0 && q.x.abs() < h.w / 2.0 + 1.8 && q.y.abs() < h.d / 2.0 + 1.8
         }))));
         let on_road = Map::near(&self.m.segs, next) < 1.0;
-        if hit || (!on_road && self.m.water_dist(next) < 0.0) || next.x.abs() > HALF || next.y.abs() > HALF { self.speed = 0.0; } else { self.pos = next; }
+        if hit || (!on_road && self.m.water_dist(next) < 0.0) || next.x.abs() > HALF || next.y.abs() > HALF {
+            self.speed *= -0.12;
+        } else { self.pos = next; }
 
         // разрешение: при <100% рисуем в уменьшенную текстуру
         let rt = if st.res < 100 {
@@ -630,6 +663,17 @@ impl World {
         } else { None };
 
         let y = if on_road { road_y(&self.m, self.pos) } else { self.m.height(self.pos) };
+        // Кузов повторяет продольный профиль склона: нос вверх на подъёме,
+        // вниз на спуске. Сглаживание имитирует подвеску, без резких скачков.
+        let pose_dir = vec2(self.angle.sin(), self.angle.cos());
+        let front_h = ground_h(self.pos + pose_dir * (WHEEL_BASE * 0.5));
+        let rear_h = ground_h(self.pos - pose_dir * (WHEEL_BASE * 0.5));
+        let target_pitch = -((front_h - rear_h) / WHEEL_BASE).atan();
+        let pitch_k = (dt * if self.speed.abs() > 1.0 { 7.0 } else { 4.0 }).min(1.0);
+        self.pitch += (target_pitch - self.pitch) * pitch_k;
+        let lateral_accel = self.speed * self.speed / WHEEL_BASE * self.steer_angle.tan();
+        let target_roll = (-lateral_accel / 9.81 * 0.10).clamp(-0.12, 0.12);
+        self.roll += (target_roll - self.roll) * (dt * 4.5).min(1.0);
         let car = vec3(self.pos.x, y, self.pos.y);
         let ca = self.angle + self.cam_yaw;
         let dist = 10.5 + if st.cam_zoom { self.speed.abs() * 0.15 } else { 0.0 };
@@ -694,7 +738,7 @@ impl World {
             let idx: Vec<u16> = (1..=16).flat_map(|a| [0, a as u16, a as u16 + 1]).collect();
             draw_mesh(&Mesh { vertices: v, indices: idx, texture: None });
         }
-        self.car.draw(car, self.angle, self.spin, self.steer, K, CAR_SCALE, if st.refl == 1 { Some(vec3(cp.x, cy, cp.z)) } else { None });
+        self.car.draw(car, self.angle, self.spin, self.steer, self.pitch, self.roll, K, CAR_SCALE, if st.refl == 1 { Some(vec3(cp.x, cy, cp.z)) } else { None });
         // эффекты: пыль из-под колёс, на высоком качестве ещё дождь
         let maxp = [0usize, 24, 60][st.fx.min(2)];
         self.puff_t += dt;
