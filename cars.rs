@@ -2,7 +2,7 @@
 use macroquad::models::Vertex;
 use macroquad::prelude::*;
 
-struct Draw { v: Vec<Vertex>, i: Vec<u16>, tex: Option<Texture2D>, kind: u8 }
+struct Draw { v: Vec<Vertex>, i: Vec<u16>, tex: Option<Texture2D>, kind: u8, n: Vec<Vec3>, shade: Vec<f32>, base: [f32; 3], paint: bool }
 pub struct CarModel { draws: Vec<Draw>, wheels: [Vec3; 4] }
 
 struct Rd<'a> { b: &'a [u8], o: usize }
@@ -42,22 +42,35 @@ impl CarModel {
             let c = if is_paint { [base(paint, 16), base(paint, 8), base(paint, 0)] }
                 else { [col[0] as f32 / 255.0, col[1] as f32 / 255.0, col[2] as f32 / 255.0] };
             let mut v = Vec::with_capacity(nv);
+            let mut shade = Vec::with_capacity(nv);
             for _ in 0..nv {
                 let p = vec3(r.i16() as f32 / 4000.0, r.i16() as f32 / 4000.0, r.i16() as f32 / 4000.0);
                 let uv = vec2(r.i16() as f32 / 2048.0, r.i16() as f32 / 2048.0);
                 let s = r.i16() as f32 / 200.0;
+                shade.push(s);
                 v.push(Vertex::new2(p, uv, Color::new(c[0] * s, c[1] * s, c[2] * s, col[3] as f32 / 255.0)));
             }
-            let i = (0..ni * 3).map(|_| r.u16()).collect();
-            draws.push(Draw { v, i, tex: if tex >= 0 { Some(texs[tex as usize].clone()) } else { None }, kind });
+            let i: Vec<u16> = (0..ni * 3).map(|_| r.u16()).collect();
+            // нормали вершин: нужны для отражений
+            let mut n = vec![Vec3::ZERO; nv];
+            for t in i.chunks(3) {
+                let (a, b, cc) = (t[0] as usize, t[1] as usize, t[2] as usize);
+                let f = (v[b].position - v[a].position).cross(v[cc].position - v[a].position);
+                n[a] += f; n[b] += f; n[cc] += f;
+            }
+            for (k, x) in n.iter_mut().enumerate() {
+                let m = x.normalize_or_zero();
+                *x = if m.dot(v[k].position - vec3(0.0, 0.7, 0.0)) < 0.0 { -m } else { m };
+            }
+            draws.push(Draw { v, i, tex: if tex >= 0 { Some(texs[tex as usize].clone()) } else { None }, kind, n, shade, base: c, paint: is_paint });
         }
         CarModel { draws, wheels }
     }
 
     // at: низ машины на земле, yaw: курс, spin: вращение колёс, steer: поворот передних колёс
-    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, k: f32, scale: f32) {
+    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, k: f32, scale: f32, cam: Option<Vec3>) {
         let rot = Vec2::from_angle(-yaw);
-        let place = |p: Vec3| { let p = p * scale; let r = rot.rotate(vec2(p.x, p.z)); (at + vec3(r.x, p.y, r.y)) * k };
+        let place0 = |p: Vec3| { let p = p * scale; let r = rot.rotate(vec2(p.x, p.z)); at + vec3(r.x, p.y, r.y) };
         let (sc, ss) = (spin.cos(), spin.sin());
         let (tc, ts) = (steer.cos(), steer.sin());
         for pass in 0..2u8 {
@@ -66,7 +79,8 @@ impl CarModel {
                 let n = if d.kind == 2 { 4 } else { 1 };
                 for w in 0..n {
                     let mut vs = d.v.clone();
-                    for v in vs.iter_mut() {
+                    let gloss = cam.is_some() && d.kind != 2 && (d.paint || d.kind == 1);
+                    for (vi, v) in vs.iter_mut().enumerate() {
                         let mut p = v.position;
                         if d.kind == 2 {
                             if self.wheels[w].x > 0.0 { p.x = -p.x; p.z = -p.z; }
@@ -74,7 +88,13 @@ impl CarModel {
                             if w == 0 || w == 3 { p = vec3(p.x * tc + p.z * ts, p.y, -p.x * ts + p.z * tc); }
                             p += self.wheels[w];
                         }
-                        v.position = place(p);
+                        let wp = place0(p);
+                        if gloss {
+                            let nl = d.n[vi];
+                            let nr = rot.rotate(vec2(nl.x, nl.z));
+                            let col = shine(d.base, d.shade[vi], vec3(nr.x, nl.y, nr.y), (cam.unwrap() - wp).normalize_or_zero(), d.kind == 1);
+                            *v = Vertex::new2(wp * k, v.uv, col);
+                        } else { v.position = wp * k; }
                     }
                     draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: d.tex.clone() });
                 }
@@ -94,18 +114,23 @@ impl CarModel {
             draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: None });
         }
     }
+}
 
-    // отражение неба на кузове (режим «Ультра»): светлая плёнка на верхних поверхностях
-    pub fn draw_sheen(&self, at: Vec3, yaw: f32, k: f32, scale: f32) {
-        let rot = Vec2::from_angle(-yaw);
-        for d in self.draws.iter().filter(|d| d.kind == 0) {
-            let vs: Vec<Vertex> = d.v.iter().map(|v| {
-                let p = v.position * scale * 1.025;
-                let r = rot.rotate(vec2(p.x, p.z));
-                let a = ((v.position.y - 0.45) / 1.0).max(0.0).min(1.0) * 0.3;
-                Vertex::new2((at + vec3(r.x, p.y, r.y)) * k, Vec2::ZERO, Color::new(0.78, 0.88, 1.0, a))
-            }).collect();
-            draw_mesh(&Mesh { vertices: vs, indices: d.i.clone(), texture: None });
-        }
-    }
+// освещение лака и стекла: отражение неба и земли по углу обзора (Френель), блик солнца
+fn shine(base: [f32; 3], shade: f32, n: Vec3, v: Vec3, glass: bool) -> Color {
+    let sun = vec3(0.4, 0.75, 0.5).normalize();
+    let nv = n.dot(v).max(0.0);
+    let r = n * (2.0 * n.dot(v)) - v;
+    let f = 0.04 + 0.96 * (1.0 - nv).powi(5);
+    let t = r.y.max(0.0).powf(0.55);
+    let sky = vec3(0.78 - 0.48 * t, 0.85 - 0.35 * t, 0.93 - 0.01 * t);
+    let ground = vec3(0.16, 0.16, 0.18);
+    let g = ((r.y + 0.12) / 0.24).max(0.0).min(1.0);
+    let band = (-(r.y - 0.08).powi(2) / 0.006).exp() * 0.5;
+    let env = ground.lerp(sky, g) + Vec3::splat(band);
+    let spec = r.dot(sun).max(0.0).powf(48.0);
+    let diff = 0.55 + 0.45 * n.dot(sun).max(0.0);
+    let (b, refl) = if glass { (vec3(0.04, 0.06, 0.08), 0.12 + 0.8 * f) } else { (vec3(base[0], base[1], base[2]) * shade * diff, 0.07 + 0.85 * f) };
+    let c = b * (1.0 - refl) + env * refl + Vec3::splat(spec * if glass { 0.8 } else { 0.9 });
+    Color::new(c.x.min(1.0), c.y.min(1.0), c.z.min(1.0), if glass { (0.5 + 0.5 * refl).min(1.0) } else { 1.0 })
 }
