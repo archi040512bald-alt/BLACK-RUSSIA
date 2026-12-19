@@ -563,6 +563,26 @@ pub struct World {
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
     route: Option<Vec<Vec2>>, destination: Option<Vec2>,
 }
+
+// Обрезает отрезок по прямоугольнику: линии карты не выходят за рамку мини-карты.
+fn clip_map_line(a: Vec2, b: Vec2, r: Rect) -> Option<(Vec2, Vec2)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for (p, q) in [
+        (-d.x, a.x - r.x), (d.x, r.x + r.w - a.x),
+        (-d.y, a.y - r.y), (d.y, r.y + r.h - a.y),
+    ] {
+        if p.abs() < 1e-6 {
+            if q < 0.0 { return None; }
+        } else {
+            let t = q / p;
+            if p < 0.0 { t0 = t0.max(t); } else { t1 = t1.min(t); }
+            if t0 > t1 { return None; }
+        }
+    }
+    Some((a + d * t0, a + d * t1))
+}
+
 impl World {
     pub fn new() -> Self {
         World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, waters: HashMap::new(), puffs: Vec::new(), puff_t: 0.0, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0, pitch: 0.0, roll: 0.0, steer_angle: 0.0,
@@ -584,7 +604,7 @@ impl World {
         ready as f32 / ((2 * rad + 1) * (2 * rad + 1)) as f32
     }
     fn map_image(&self) -> Texture2D {
-        const N: u32 = 384;
+        const N: u32 = 1024;
         let mut img = Image::gen_image_color(N as u16, N as u16, BLACK);
         let s = 2.0 * HALF / N as f32;
         for y in 0..N { for x in 0..N {
@@ -592,17 +612,23 @@ impl World {
             let shade = 1.0 + (self.m.height(p) - self.m.height(p + vec2(25.0, 25.0))) * 0.04;
             img.set_pixel(x, y, rgb(self.m.color(p), shade.max(0.7).min(1.3)));
         } }
-        Texture2D::from_image(&img)
+        let tex = Texture2D::from_image(&img);
+        tex.set_filter(FilterMode::Linear);
+        tex
     }
     // дороги и здания поверх картинки карты
-    fn draw_plan(&self, at: &dyn Fn(Vec2) -> Vec2, z: f32, view: (Vec2, Vec2)) {
+    fn draw_plan(&self, at: &dyn Fn(Vec2) -> Vec2, z: f32, view: (Vec2, Vec2), clip: Option<Rect>) {
         let seen = |p: Vec2| p.cmpge(view.0 - 100.0).all() && p.cmple(view.1 + 100.0).all();
         for road in &self.m.roads {
             if z < 0.08 && road.w < 15.0 { continue; }
             for s in road.pts.windows(2) {
                 if !seen(s[0]) { continue; }
                 let (a, b) = (at(s[0]), at(s[1]));
-                draw_line(a.x, a.y, b.x, b.y, (road.w * z).max(1.5), rgb(if road.w > 20.0 { 0xF0C860 } else if road.col == 0x8B6B45 { 0xA98458 } else { 0xE6E6E6 }, 1.0));
+                let line = if let Some(r) = clip { clip_map_line(a, b, r) } else { Some((a, b)) };
+                if let Some((a, b)) = line {
+                    draw_line(a.x, a.y, b.x, b.y, (road.w * z).max(1.5),
+                        rgb(if road.w > 20.0 { 0xF0C860 } else if road.col == 0x8B6B45 { 0xA98458 } else { 0xE6E6E6 }, 1.0));
+                }
             }
         }
         if z < 0.2 { return; }
@@ -880,18 +906,20 @@ impl World {
         draw_rectangle(o.x - 5.0, o.y - 5.0, n + 10.0, n + 10.0, Color::new(0.015, 0.035, 0.075, 0.78));
         if let Some(t) = &self.tex {
             let span = 900.0f32; // локальный обзор мини-карты, а не вся карта
-            let src_size = (span / (2.0 * HALF)) * 384.0;
-            let sx = ((self.pos.x + HALF) / (2.0 * HALF) * 384.0 - src_size * 0.5).clamp(0.0, 384.0-src_size);
-            let sy = ((self.pos.y + HALF) / (2.0 * HALF) * 384.0 - src_size * 0.5).clamp(0.0, 384.0-src_size);
+            let src_size = (span / (2.0 * HALF)) * 1024.0;
+            let sx = ((self.pos.x + HALF) / (2.0 * HALF) * 1024.0 - src_size * 0.5).clamp(0.0, 1024.0-src_size);
+            let sy = ((self.pos.y + HALF) / (2.0 * HALF) * 1024.0 - src_size * 0.5).clamp(0.0, 1024.0-src_size);
             draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { source: Some(Rect::new(sx, sy, src_size, src_size)), dest_size: Some(vec2(n,n)), ..Default::default() });
         }
         let mini_at = |q: Vec2| o + vec2((q.x-self.pos.x)/900.0+0.5, (q.y-self.pos.y)/900.0+0.5)*n;
-        self.draw_plan(&mini_at, n/900.0, (self.pos-vec2(450.0,450.0), self.pos+vec2(450.0,450.0)));
+        self.draw_plan(&mini_at, n/900.0, (self.pos-vec2(450.0,450.0), self.pos+vec2(450.0,450.0)), Some(Rect::new(o.x, o.y, n, n)));
         if let Some(route) = &self.route {
             for seg in route.windows(2) {
                 let conv = |q: Vec2| o + vec2((q.x-self.pos.x)/900.0+0.5, (q.y-self.pos.y)/900.0+0.5)*n;
                 let a=conv(seg[0]); let b=conv(seg[1]);
-                draw_line(a.x,a.y,b.x,b.y,3.0,Color::new(0.1,0.75,1.0,0.95));
+                if let Some((a,b)) = clip_map_line(a,b,Rect::new(o.x,o.y,n,n)) {
+                    draw_line(a.x,a.y,b.x,b.y,3.0,Color::new(0.1,0.75,1.0,0.95));
+                }
             }
         }
         draw_rectangle_lines(o.x - 2.0, o.y - 2.0, n + 4.0, n + 4.0, 2.0, Color::new(0.18, 0.65, 1.0, 0.9));
@@ -939,7 +967,7 @@ impl World {
         clear_background(Color::new(0.08, 0.1, 0.12, 1.0));
         let o = at(vec2(-HALF, -HALF));
         if let Some(t) = &self.tex { draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(Vec2::splat(2.0 * HALF * z)), ..Default::default() }); }
-        self.draw_plan(&at, z, (c - half / z, c + half / z));
+        self.draw_plan(&at, z, (c - half / z, c + half / z), None);
         if let Some(route) = &self.route {
             for seg in route.windows(2) {
                 let a=at(seg[0]); let b=at(seg[1]);
