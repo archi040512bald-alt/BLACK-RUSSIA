@@ -3,6 +3,8 @@ use macroquad::prelude::*;
 use crate::cars::CarModel;
 use crate::settings::Settings;
 use std::collections::HashMap;
+use macroquad::window::miniquad::{UniformDesc, UniformType};
+use macroquad::texture::RenderTargetParams;
 
 const CH: f32 = 192.0;
 const HALF: f32 = 4650.0; // ~86 км²
@@ -10,6 +12,45 @@ const K: f32 = 0.1;
 pub enum Ev { None, Menu, Settings }
 const CAR_SCALE: f32 = 1.4; // машина крупнее реальной для удобства
 pub const SKY: Color = Color::new(0.62, 0.70, 0.80, 1.0);
+
+// Full-frame post-processing pass. This is a real GPU shader pass over the
+// rendered scene (not a setting-only placeholder). It deliberately stays
+// GLES 2.0 / GLSL 100 compatible for Android devices.
+const POST_VERTEX: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+varying highp vec2 uv;
+uniform mat4 Model;
+uniform mat4 Projection;
+void main() {
+    gl_Position = Projection * Model * vec4(position, 1.0);
+    uv = texcoord;
+}"#;
+
+const POST_FRAGMENT: &str = r#"#version 100
+precision mediump float;
+varying highp vec2 uv;
+uniform sampler2D Texture;
+uniform vec4 Grade;       // saturation, contrast, exposure, vignette
+uniform vec2 TexelSize;
+uniform float Sharpness;
+void main() {
+    vec3 center = texture2D(Texture, uv).rgb;
+    vec3 n = texture2D(Texture, uv + vec2(0.0, TexelSize.y)).rgb;
+    vec3 s = texture2D(Texture, uv - vec2(0.0, TexelSize.y)).rgb;
+    vec3 e = texture2D(Texture, uv + vec2(TexelSize.x, 0.0)).rgb;
+    vec3 w = texture2D(Texture, uv - vec2(TexelSize.x, 0.0)).rgb;
+    vec3 col = center + (center * 4.0 - n - s - e - w) * Sharpness;
+    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(luma), col, Grade.x);
+    col = (col - vec3(0.5)) * Grade.y + vec3(0.5);
+    col *= Grade.z;
+    // Restrained edge falloff keeps the center clear and gives the frame depth.
+    vec2 p = (uv - vec2(0.5)) * vec2(1.0, 0.88);
+    float vig = smoothstep(0.22, 0.82, dot(p, p));
+    col *= 1.0 - vig * Grade.w;
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}"#;
 
 struct Rng(u32);
 impl Rng {
@@ -709,7 +750,7 @@ fn water_cells(m: &Map, k: (i32, i32)) -> Vec<Vec2> {
 }
 
 pub struct World {
-    car: CarModel, spin: f32, steer: f32, cam_yaw: f32, cam_pitch: f32, cam_t: f32, drag: Option<(u64, Vec2)>, rt: Option<(RenderTarget, (u32, u32))>, waters: HashMap<(i32, i32), Vec<Vec2>>, puffs: Vec<(Vec3, Vec3, f32)>, puff_t: f32, swipe: Option<(u64, Vec2)>,
+    car: CarModel, post: Option<Material>, spin: f32, steer: f32, cam_yaw: f32, cam_pitch: f32, cam_t: f32, drag: Option<(u64, Vec2)>, rt: Option<(RenderTarget, (u32, u32))>, waters: HashMap<(i32, i32), Vec<Vec2>>, puffs: Vec<(Vec3, Vec3, f32)>, puff_t: f32, swipe: Option<(u64, Vec2)>,
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
     pitch: f32, roll: f32, steer_angle: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
@@ -737,7 +778,14 @@ fn clip_map_line(a: Vec2, b: Vec2, r: Rect) -> Option<(Vec2, Vec2)> {
 
 impl World {
     pub fn new() -> Self {
-        World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, waters: HashMap::new(), puffs: Vec::new(), puff_t: 0.0, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0, pitch: 0.0, roll: 0.0, steer_angle: 0.0,
+        World { car: CarModel::load(0x2B4C7E), post: load_material(
+            ShaderSource::Glsl { vertex: POST_VERTEX, fragment: POST_FRAGMENT },
+            MaterialParams { uniforms: vec![
+                UniformDesc::new("Grade", UniformType::Float4),
+                UniformDesc::new("TexelSize", UniformType::Float2),
+                UniformDesc::new("Sharpness", UniformType::Float1),
+            ], ..Default::default() },
+        ).ok(), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, waters: HashMap::new(), puffs: Vec::new(), puff_t: 0.0, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0, pitch: 0.0, roll: 0.0, steer_angle: 0.0,
             tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new(),
             route: None, destination: None, build_quality: (usize::MAX, usize::MAX, usize::MAX) }
     }
@@ -933,16 +981,18 @@ impl World {
             self.speed *= -0.12;
         } else { self.pos = next; }
 
-        // разрешение: при <100% рисуем в уменьшенную текстуру
-        let rt = if st.res < 100 {
-            let wh = ((sw * st.res as f32 / 100.0) as u32, (sh * st.res as f32 / 100.0) as u32);
-            if self.rt.as_ref().map_or(true, |r| r.1 != wh) {
-                let t = render_target(wh.0, wh.1);
-                t.texture.set_filter(FilterMode::Linear);
-                self.rt = Some((t, wh));
-            }
-            self.rt.as_ref().map(|r| r.0.clone())
-        } else { None };
+        // The 3D world is always rendered to an off-screen target so the
+        // post-processing shader runs even at 100% resolution. The target has
+        // a depth attachment; the old color-only target silently disabled
+        // proper depth testing whenever resolution scaling was enabled.
+        let scale = (st.res as f32 / 100.0).clamp(0.30, 1.0);
+        let wh = (((sw * scale).round() as u32).max(1), ((sh * scale).round() as u32).max(1));
+        if self.rt.as_ref().map_or(true, |r| r.1 != wh) {
+            let t = render_target_ex(wh.0, wh.1, RenderTargetParams { sample_count: 1, depth: true });
+            t.texture.set_filter(FilterMode::Linear);
+            self.rt = Some((t, wh));
+        }
+        let rt = self.rt.as_ref().map(|r| r.0.clone());
 
         let y = if on_road { road_y(&self.m, self.pos) } else { terrain_mesh_y(&self.m, self.pos) };
         // Кузов повторяет продольный профиль склона: нос вверх на подъёме,
@@ -1129,7 +1179,23 @@ impl World {
 
         set_default_camera();
         if let Some(r) = &rt {
-            draw_texture_ex(&r.texture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(sw, sh)), flip_y: true, ..Default::default() });
+            if let Some(material) = &self.post {
+                // fx tiers now change actual full-screen GPU processing.
+                let (sat, contrast, exposure, vignette, sharp) = match st.fx.min(2) {
+                    0 => (1.04, 1.025, 1.015, 0.035, 0.025),
+                    1 => (1.10, 1.055, 1.035, 0.075, 0.055),
+                    _ => (1.16, 1.085, 1.055, 0.115, 0.085),
+                };
+                material.set_uniform("Grade", vec4(sat, contrast, exposure, vignette));
+                material.set_uniform("TexelSize", vec2(1.0 / wh.0 as f32, 1.0 / wh.1 as f32));
+                material.set_uniform("Sharpness", sharp);
+                gl_use_material(material);
+                draw_texture_ex(&r.texture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(sw, sh)), flip_y: true, ..Default::default() });
+                gl_use_default_material();
+            } else {
+                // Safe fallback if the device cannot compile the post shader.
+                draw_texture_ex(&r.texture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(sw, sh)), flip_y: true, ..Default::default() });
+            }
         }
         let text = |s: &str, x: f32, y: f32| draw_text_ex(s, x, y, TextParams { font: Some(font), font_size: (u * 0.22) as u16, color: WHITE, ..Default::default() });
         // Clean, high-contrast glass HUD panels.
