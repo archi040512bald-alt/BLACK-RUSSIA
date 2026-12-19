@@ -955,7 +955,12 @@ impl World {
         let lamp_color = if brake_lamps { Color::new(1.0, 0.015, 0.01, 1.0) } else { Color::new(0.28, 0.012, 0.012, 1.0) };
         for side in [-1.0f32, 1.0] {
             let lp = vec3(lamp_back.x + lamp_side.x * 0.62 * side, lamp_y, lamp_back.y + lamp_side.y * 0.62 * side);
-            draw_cube(lp * K, vec3(0.24, 0.12, 0.08) * K, lamp_color);
+            draw_cube(
+    lp * K,
+    vec3(0.24, 0.12, 0.08) * K,
+    None,
+    lamp_color
+);
             if brake_lamps {
                 draw_sphere(lp * K, 0.10 * K, None, Color::new(1.0, 0.02, 0.01, 0.22));
             }
