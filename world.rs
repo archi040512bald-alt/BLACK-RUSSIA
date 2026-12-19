@@ -84,6 +84,90 @@ impl Map {
         } }
         m
     }
+
+    // Маршрут строится по существующим дорожным точкам; вне дороги автомобиль не ведём.
+    fn road_route(&self, start: Vec2, goal: Vec2) -> Option<Vec<Vec2>> {
+        let mut nodes: Vec<Vec2> = Vec::new();
+        let mut edges: Vec<Vec<(usize, f32)>> = Vec::new();
+        let mut bins: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+        let mut road_ranges: Vec<Vec<usize>> = Vec::new();
+        for road in &self.roads {
+            let mut ids = Vec::new();
+            for p in &road.pts {
+                let id = nodes.len();
+                nodes.push(*p);
+                edges.push(Vec::new());
+                bins.entry(cell(*p, 36.0)).or_default().push(id);
+                ids.push(id);
+            }
+            for w in ids.windows(2) {
+                let len = nodes[w[0]].distance(nodes[w[1]]).max(0.1);
+                edges[w[0]].push((w[1], len));
+                edges[w[1]].push((w[0], len));
+            }
+            road_ranges.push(ids);
+        }
+        if nodes.is_empty() { return None; }
+        // Соединяем близкие дорожные точки в перекрёстках.
+        for i in 0..nodes.len() {
+            let (cx, cy) = cell(nodes[i], 36.0);
+            for x in cx-1..=cx+1 { for y in cy-1..=cy+1 {
+                if let Some(ids) = bins.get(&(x,y)) {
+                    for &j in ids {
+                        if j > i {
+                            let len = nodes[i].distance(nodes[j]);
+                            if len < 24.0 {
+                                edges[i].push((j,len.max(0.1)));
+                                edges[j].push((i,len.max(0.1)));
+                            }
+                        }
+                    }
+                }
+            }}
+        }
+        let nearest = |p: Vec2| -> usize {
+            let mut best = 0usize;
+            let mut bd = f32::MAX;
+            for (i,q) in nodes.iter().enumerate() {
+                let d = p.distance_squared(*q);
+                if d < bd { bd=d; best=i; }
+            }
+            best
+        };
+        let src = nearest(start);
+        let dst = nearest(goal);
+        let mut dist = vec![f32::MAX; nodes.len()];
+        let mut prev = vec![usize::MAX; nodes.len()];
+        let mut used = vec![false; nodes.len()];
+        dist[src] = 0.0;
+        for _ in 0..nodes.len() {
+            let mut u = usize::MAX;
+            let mut best = f32::MAX;
+            for i in 0..nodes.len() {
+                if !used[i] && dist[i] < best { best=dist[i]; u=i; }
+            }
+            if u == usize::MAX || u == dst { break; }
+            used[u] = true;
+            for &(v,w) in &edges[u] {
+                let nd = dist[u] + w;
+                if nd < dist[v] { dist[v]=nd; prev[v]=u; }
+            }
+        }
+        if src != dst && prev[dst] == usize::MAX { return None; }
+        let mut ids = vec![dst];
+        while *ids.last().unwrap() != src {
+            let p = prev[*ids.last().unwrap()];
+            if p == usize::MAX { return None; }
+            ids.push(p);
+        }
+        ids.reverse();
+        let mut route = Vec::with_capacity(ids.len()+2);
+        route.push(start);
+        route.extend(ids.into_iter().map(|i| nodes[i]));
+        route.push(goal);
+        Some(route)
+    }
+
     fn water_dist(&self, p: Vec2) -> f32 {
         let mut m = Self::near(&self.water, p);
         for l in LAKES {
@@ -477,11 +561,13 @@ pub struct World {
     m: Map, chunks: HashMap<(i32, i32), Vec<Mesh>>, pos: Vec2, angle: f32, speed: f32,
     pitch: f32, roll: f32, steer_angle: f32,
     tex: Option<Texture2D>, open: bool, center: Vec2, zoom: f32, fingers: Vec<(u64, Vec2)>,
+    route: Option<Vec<Vec2>>, destination: Option<Vec2>,
 }
 impl World {
     pub fn new() -> Self {
         World { car: CarModel::load(0x2B4C7E), spin: 0.0, steer: 0.0, cam_yaw: 0.0, cam_pitch: 0.38, cam_t: 0.0, drag: None, rt: None, waters: HashMap::new(), puffs: Vec::new(), puff_t: 0.0, swipe: None, m: Map::new(), chunks: HashMap::new(), pos: vec2(8.0, -90.0), angle: 3.1416, speed: 0.0, pitch: 0.0, roll: 0.0, steer_angle: 0.0,
-            tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new() }
+            tex: None, open: false, center: Vec2::ZERO, zoom: 0.1, fingers: Vec::new(),
+            route: None, destination: None }
     }
     pub fn load(&mut self, n: usize, st: &Settings) -> f32 {
         let rad = [2, 3, 4][st.dist.min(2)];
@@ -632,10 +718,10 @@ impl World {
 
         // Руль работает как угол поворота передних колёс; на скорости
         // чувствительность и сцепление постепенно ограничиваются.
-        let steer_target = turn * 0.52;
-        self.steer_angle += (steer_target - self.steer_angle) * (dt * 5.5).min(1.0);
+        let steer_target = turn * 0.30;
+        self.steer_angle += (steer_target - self.steer_angle) * (dt * 3.2).min(1.0);
         let grip = if Map::near(&self.m.segs, self.pos) < 1.0 { 1.0 } else { 0.58 };
-        let yaw_rate = self.speed / WHEEL_BASE * self.steer_angle.tan() * grip;
+        let yaw_rate = self.speed / WHEEL_BASE * self.steer_angle.tan() * grip * 0.78;
         self.angle += yaw_rate * dt;
         self.spin += self.speed * dt / (0.31 * CAR_SCALE);
         self.steer += (turn * 0.45 - self.steer) * (dt * 8.0).min(1.0);
@@ -672,8 +758,8 @@ impl World {
         let pitch_k = (dt * if self.speed.abs() > 1.0 { 7.0 } else { 4.0 }).min(1.0);
         self.pitch += (target_pitch - self.pitch) * pitch_k;
         let lateral_accel = self.speed * self.speed / WHEEL_BASE * self.steer_angle.tan();
-        let target_roll = (-lateral_accel / 9.81 * 0.10).clamp(-0.12, 0.12);
-        self.roll += (target_roll - self.roll) * (dt * 4.5).min(1.0);
+        let target_roll = (-lateral_accel / 9.81 * 0.035).clamp(-0.045, 0.045);
+        self.roll += (target_roll - self.roll) * (dt * 2.2).min(1.0);
         let car = vec3(self.pos.x, y, self.pos.y);
         let ca = self.angle + self.cam_yaw;
         let dist = 10.5 + if st.cam_zoom { self.speed.abs() * 0.15 } else { 0.0 };
@@ -792,12 +878,31 @@ impl World {
             _ => { text("Свайп: влево/вправо руль, вверх газ, вниз тормоз", sw * 0.3, sh - u * 0.3); }
         }
         draw_rectangle(o.x - 5.0, o.y - 5.0, n + 10.0, n + 10.0, Color::new(0.015, 0.035, 0.075, 0.78));
-        if let Some(t) = &self.tex { draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(vec2(n, n)) , ..Default::default() }); }
+        if let Some(t) = &self.tex {
+            let span = 900.0f32; // локальный обзор мини-карты, а не вся карта
+            let src_size = (span / (2.0 * HALF)) * 384.0;
+            let sx = ((self.pos.x + HALF) / (2.0 * HALF) * 384.0 - src_size * 0.5).clamp(0.0, 384.0-src_size);
+            let sy = ((self.pos.y + HALF) / (2.0 * HALF) * 384.0 - src_size * 0.5).clamp(0.0, 384.0-src_size);
+            draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { source: Some(Rect::new(sx, sy, src_size, src_size)), dest_size: Some(vec2(n,n)), ..Default::default() });
+        }
+        let mini_at = |q: Vec2| o + vec2((q.x-self.pos.x)/900.0+0.5, (q.y-self.pos.y)/900.0+0.5)*n;
+        self.draw_plan(&mini_at, n/900.0, (self.pos-vec2(450.0,450.0), self.pos+vec2(450.0,450.0)));
+        if let Some(route) = &self.route {
+            for seg in route.windows(2) {
+                let conv = |q: Vec2| o + vec2((q.x-self.pos.x)/900.0+0.5, (q.y-self.pos.y)/900.0+0.5)*n;
+                let a=conv(seg[0]); let b=conv(seg[1]);
+                draw_line(a.x,a.y,b.x,b.y,3.0,Color::new(0.1,0.75,1.0,0.95));
+            }
+        }
         draw_rectangle_lines(o.x - 2.0, o.y - 2.0, n + 4.0, n + 4.0, 2.0, Color::new(0.18, 0.65, 1.0, 0.9));
         let p = o + (self.pos + HALF) / (2.0 * HALF) * n;
         draw_circle(p.x, p.y, n * 0.035, Color::new(0.1, 0.75, 1.0, 0.28));
         draw_circle(p.x, p.y, n * 0.018, WHITE);
         draw_circle(p.x, p.y, n * 0.011, Color::new(0.08, 0.55, 1.0, 1.0));
+        if let Some(dest) = self.destination {
+            let q = o + vec2((dest.x-self.pos.x)/900.0+0.5, (dest.y-self.pos.y)/900.0+0.5)*n;
+            draw_circle_lines(q.x,q.y,n*0.035,2.5,Color::new(0.1,0.85,1.0,1.0));
+        }
         text(&format!("{} км/ч", (self.speed.abs() * 3.6) as i32), u * 1.6, u * 0.4);
         text(&format!("FPS {}", get_fps()), u * 1.6, u * 0.67);
         draw_rectangle(exit.x, exit.y, exit.w, exit.h, Color::new(0.0, 0.0, 0.0, 0.5));
@@ -808,7 +913,7 @@ impl World {
             self.open = true;
             self.speed = 0.0;
             self.center = self.pos;
-            self.zoom = sh / 2500.0;
+            self.zoom = sh / 1500.0;
             self.fingers.clear();
         }
         if click && exit.contains(mouse) { Ev::Menu } else { Ev::None }
@@ -835,6 +940,15 @@ impl World {
         let o = at(vec2(-HALF, -HALF));
         if let Some(t) = &self.tex { draw_texture_ex(t, o.x, o.y, WHITE, DrawTextureParams { dest_size: Some(Vec2::splat(2.0 * HALF * z)), ..Default::default() }); }
         self.draw_plan(&at, z, (c - half / z, c + half / z));
+        if let Some(route) = &self.route {
+            for seg in route.windows(2) {
+                let a=at(seg[0]); let b=at(seg[1]);
+                draw_line(a.x,a.y,b.x,b.y, (sh*0.006).max(3.0), Color::new(0.08,0.72,1.0,0.95));
+            }
+        }
+        if let Some(dest) = self.destination {
+            let q=at(dest); draw_circle_lines(q.x,q.y,sh*0.018,3.0,Color::new(0.1,0.85,1.0,1.0));
+        }
         let text = |s: &str, p: Vec2, size: f32| {
             let size = (sh * size) as u16;
             let w = measure_text(s, Some(font), size, 1.0).width;
@@ -855,6 +969,25 @@ impl World {
             draw_rectangle(0.0, sh - bar + bar * i as f32 / 16.0, sw, bar / 16.0 + 1.0, Color::new(0.0, 0.0, 0.0, a));
         }
         let (rel, mp): (bool, Vec2) = (is_mouse_button_released(MouseButton::Left), mouse_position().into());
+        let touch_pick = touches().iter().any(|t| t.phase == TouchPhase::Ended);
+        let pick_pos = if rel { Some(mp) } else if touch_pick { touches().iter().find(|t| t.phase == TouchPhase::Ended).map(|t| t.position) } else { None };
+        if let Some(q) = pick_pos {
+            let menu_y = sh - bar;
+            if q.y < menu_y {
+                let world = c + (q - half) / z;
+                let mut best = None;
+                let mut bd = f32::MAX;
+                for road in &self.m.roads { for p in &road.pts {
+                    let dd = p.distance_squared(world);
+                    if dd < bd { bd=dd; best=Some(*p); }
+                }}
+                if let Some(goal) = best {
+                    if let Some(path) = self.m.road_route(self.pos, goal) {
+                        self.destination=Some(goal); self.route=Some(path);
+                    }
+                }
+            }
+        }
         let mut ev = Ev::None;
         let (ic, dark) = (Color::new(0.93, 0.93, 0.93, 1.0), Color::new(0.08, 0.08, 0.08, 1.0));
         for (i, (fx, name)) in [(0.33f32, "Продолжить"), (0.5, "Настройки"), (0.67, "Выход")].iter().enumerate() {
