@@ -68,7 +68,7 @@ impl CarModel {
     }
 
     // at: низ машины на земле, yaw: курс, spin: вращение колёс, steer: поворот передних колёс
-    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, pitch: f32, roll: f32, k: f32, scale: f32, cam: Option<Vec3>) {
+    pub fn draw(&self, at: Vec3, yaw: f32, spin: f32, steer: f32, pitch: f32, roll: f32, k: f32, scale: f32, cam: Option<Vec3>, ao_quality: usize, gi_quality: usize) {
         let rot = Vec2::from_angle(-yaw);
         let place0 = |p: Vec3| { let p = p * scale; let r = rot.rotate(vec2(p.x, p.z)); at + vec3(r.x, p.y, r.y) };
         let (sc, ss) = (spin.cos(), spin.sin());
@@ -99,7 +99,14 @@ impl CarModel {
                             nl = vec3(nl.x, nl.y * cp - nl.z * sp, nl.y * sp + nl.z * cp);
                             nl = vec3(nl.x * cr - nl.y * sr, nl.x * sr + nl.y * cr, nl.z);
                             let nr = rot.rotate(vec2(nl.x, nl.z));
-                            let col = shine(d.base, d.shade[vi], vec3(nr.x, nl.y, nr.y), (cam.unwrap() - wp).normalize_or_zero(), d.kind == 1);
+                            let view = (cam.unwrap() - wp).normalize_or_zero();
+                            let ao = if ao_quality == 0 { 1.0 } else {
+                                let lower = (p.y / 1.15).clamp(0.0, 1.0);
+                                let underside = (1.0 - nl.y.max(0.0)) * 0.10;
+                                (1.0 - (0.10 + underside) * (ao_quality as f32 / 2.0) * (1.0 - lower * 0.45)).max(0.72)
+                            };
+                            let gi = [0.0, 0.06, 0.12][gi_quality.min(2)];
+                            let col = shine(d.base, d.shade[vi], vec3(nr.x, nl.y, nr.y), view, d.kind == 1, ao, gi);
                             *v = Vertex::new2(wp * k, v.uv, col);
                         } else { v.position = wp * k; }
                     }
@@ -136,24 +143,24 @@ impl CarModel {
 }
 
 // освещение лака и стекла: отражение неба и земли по углу обзора (Френель), блик солнца
-fn shine(base: [f32; 3], shade: f32, n: Vec3, v: Vec3, glass: bool) -> Color {
+fn shine(base: [f32; 3], shade: f32, n: Vec3, v: Vec3, glass: bool, ao: f32, gi: f32) -> Color {
     let sun = vec3(0.4, 0.75, 0.5).normalize();
     let nv = n.dot(v).max(0.0);
     let r = n * (2.0 * n.dot(v)) - v;
     let f = 0.04 + 0.96 * (1.0 - nv).powi(5);
     let t = r.y.max(0.0).powf(0.55);
     let sky = vec3(0.78 - 0.34 * t, 0.88 - 0.27 * t, 1.0 - 0.12 * t);
-    let ground = vec3(0.20, 0.22, 0.19);
+    let ground = vec3(0.24, 0.27, 0.22);
     let g = ((r.y + 0.16) / 0.32).max(0.0).min(1.0);
     let band = (-(r.y - 0.10).powi(2) / 0.010).exp() * 0.62;
-    let env = ground.lerp(sky, g) + Vec3::splat(band);
+    let env = ground.lerp(sky, g) + Vec3::splat(band) + vec3(0.10, 0.12, 0.09) * gi;
     let sun_dot = r.dot(sun).max(0.0);
     let spec = sun_dot.powf(64.0) * 0.95;
     let broad = sun_dot.powf(9.0) * 0.12;
     let diff = 0.62 + 0.38 * n.dot(sun).max(0.0);
     let (b, refl) = if glass { (vec3(0.035, 0.055, 0.075), 0.18 + 0.78 * f) }
         else { (vec3(base[0], base[1], base[2]) * shade * diff, 0.12 + 0.82 * f) };
-    let c = b * (1.0 - refl) + env * refl
+    let c = (b * (1.0 - refl) + env * refl) * ao
         + Vec3::splat(spec * if glass { 0.95 } else { 1.15 } + broad);
     Color::new(c.x.min(1.0), c.y.min(1.0), c.z.min(1.0), if glass { (0.5 + 0.5 * refl).min(1.0) } else { 1.0 })
 }

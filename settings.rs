@@ -4,11 +4,11 @@ use macroquad::prelude::*;
 pub struct Settings {
     pub volume: f32, pub fps: u32, pub cam_h: usize, pub cam_zoom: bool, pub refl: usize, pub shadow: usize,
     pub res: u32, pub aa: bool, pub water: usize, pub fx: usize, pub dist: usize, pub ctrl: usize,
-    pub texture: usize, pub lighting: usize, pub grass: usize, pub sky: usize,
+    pub texture: usize, pub lighting: usize, pub grass: usize, pub sky: usize, pub ao: usize, pub gi: usize,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 1.0, fps: 165, cam_h: 0, cam_zoom: true, refl: 0, shadow: 0, res: 100, aa: false, water: 2, fx: 1, dist: 1, ctrl: 1, texture: 1, lighting: 1, grass: 1, sky: 1 }
+        Settings { volume: 1.0, fps: 165, cam_h: 0, cam_zoom: true, refl: 0, shadow: 0, res: 100, aa: false, water: 2, fx: 1, dist: 1, ctrl: 1, texture: 1, lighting: 1, grass: 1, sky: 1, ao: 1, gi: 1 }
     }
 }
 fn path() -> String {
@@ -28,13 +28,15 @@ pub fn load() -> Settings {
                 texture: if v.len() > 12 { (v[12] as usize).min(2) } else { 1 },
                 lighting: if v.len() > 13 { (v[13] as usize).min(2) } else { 1 },
                 grass: if v.len() > 14 { (v[14] as usize).min(2) } else { 1 },
-                sky: if v.len() > 15 { (v[15] as usize).min(2) } else { 1 } };
+                sky: if v.len() > 15 { (v[15] as usize).min(2) } else { 1 },
+                ao: if v.len() > 16 { (v[16] as usize).min(2) } else { 1 },
+                gi: if v.len() > 17 { (v[17] as usize).min(2) } else { 1 } };
         }
     }
     s
 }
 pub fn save(s: &Settings) {
-    let t = format!("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}", s.volume, s.fps, s.cam_h, s.cam_zoom as u8, s.refl, s.shadow, s.res, s.aa as u8, s.water, s.fx, s.dist, s.ctrl, s.texture, s.lighting, s.grass, s.sky);
+    let t = format!("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}", s.volume, s.fps, s.cam_h, s.cam_zoom as u8, s.refl, s.shadow, s.res, s.aa as u8, s.water, s.fx, s.dist, s.ctrl, s.texture, s.lighting, s.grass, s.sky, s.ao, s.gi);
     let _ = std::fs::write(path(), t);
 }
 pub enum Act { None, Back, Apply }
@@ -143,6 +145,8 @@ impl SettingsUi {
                 c.select(next(), "Качество освещения", &mut w.lighting, &["Экономное", "Улучшенное", "Высокое"]);
                 c.select(next(), "Детализация травы", &mut w.grass, &["Выкл", "Средняя", "Высокая"]);
                 c.select(next(), "Облака и небо", &mut w.sky, &["Простое", "Улучшенное", "Высокое"]);
+                c.select(next(), "Ambient Occlusion", &mut w.ao, &["Выкл", "Среднее", "Высокое"]);
+                c.select(next(), "Глобальное освещение", &mut w.gi, &["Экономное", "Улучшенное", "Высокое"]);
             }
             _ => {
                 let y = next();

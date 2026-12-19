@@ -1078,7 +1078,7 @@ impl World {
             let idx: Vec<u16> = (1..=16).flat_map(|a| [0, a as u16, a as u16 + 1]).collect();
             draw_mesh(&Mesh { vertices: v, indices: idx, texture: None });
         }
-        self.car.draw(car, self.angle, self.spin, self.steer, self.pitch, self.roll, K, CAR_SCALE, if st.refl >= 1 { Some(vec3(cp.x, cy, cp.z)) } else { None });
+        self.car.draw(car, self.angle, self.spin, self.steer, self.pitch, self.roll, K, CAR_SCALE, if st.refl >= 1 { Some(vec3(cp.x, cy, cp.z)) } else { None }, st.ao, st.gi);
         // Задние стоп-сигналы: красный свет включается при торможении
         // и при включённом заднем ходе.
         let brake_lamps = brake_on || (self.speed < -0.15);
